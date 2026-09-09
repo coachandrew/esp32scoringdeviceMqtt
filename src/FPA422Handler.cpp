@@ -1,0 +1,579 @@
+// Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
+#include "FPA422Handler.h"
+#include "AbsoluteTime.h"
+#include "Opp2Handler.h"
+#include "RTOSSettings.h"
+#include "TaskDiagnostics.h"
+#include "RS422_FPA_Message.h"
+#include "RS422_FPA_Type1_Message.h"
+#include "RS422_FPA_Type2_Message.h"
+#include "RS422_FPA_Type3_Message.h"
+#include "RS422_FPA_Type4_Message.h"
+#include "RS422_FPA_Type5_Message.h"
+#include "RS422_FPA_Type8_Message.h"
+#include "esp_log.h"
+#include "weaponenum.h"
+#include <Preferences.h>
+static const char *FPA422_TAG = "FPA422";
+
+#ifdef ALLOW_HARDWARESERIAL
+#include <HardwareSerial.h>
+#endif
+
+#include "AsyncUDP.h"
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiAP.h>
+#include <esp_wifi.h>
+
+#ifdef HOMENETWORK
+const char Myssid[] = "YourHomeSSID";
+const char Mypassword[] = "YourHomePassWd";
+#else
+const char Myssid[] = "ESP32_01";
+const char Mypassword[] = "010419671";
+#endif
+
+const char *wifi_network_ssid = "YourHomeSSID";
+const char *wifi_network_password = "YourHomePassWd";
+
+const char *soft_ap_ssid = "ESP32_01";
+const char *soft_ap_password = "010419671";
+AsyncUDP udp;
+
+FPA422Handler::FPA422Handler() {
+  Message5.SetTypeToLeft();
+  Message5.SetName("Left fencer", 11);
+  Message5.SetNOC("BEL");
+  Message6.SetTypeToRight();
+  Message6.SetName("Right fencer", 12);
+  Message6.SetNOC("FRA");
+
+  m_EventQueue = xQueueCreate(16, sizeof(uint32_t));
+  TaskHandle_t fpa422TaskHandle = nullptr;
+  xTaskCreatePinnedToCore(fpa422Task, "fpa422_upd", STACK_FPA422, this,
+                          PRIORITY_FPA422, &fpa422TaskHandle, CORE_FPA422);
+  TaskDiagnostics::Register(fpa422TaskHandle, "fpa422_upd");
+}
+
+FPA422Handler::~FPA422Handler() {
+  // dtor
+}
+
+#ifdef ALLOW_HARDWARESERIAL
+HardwareSerial MySerial(2);
+void FPA422Handler::StartHWSerial() {
+  if (!m_HWSerialStarted) {
+    MySerial.begin(115200, SERIAL_8N1, 16, 17);
+    // MySerial.begin(9600, SERIAL_8N1, 16, 17);
+    m_HWSerialStarted = true;
+  }
+}
+#endif
+
+void FPA422Handler::StartWiFi() {
+  {
+    Preferences fpa422preferences;
+    fpa422preferences.begin("scoringdevice", true);
+    m_FPA422Enabled = fpa422preferences.getBool("FPA422Enabled", false);
+    fpa422preferences.end();
+  }
+
+  NetWork &MyNetWork = NetWork::getInstance();
+  MyNetWork.GlobalStartWiFi();
+  IPAddress localip = WiFi.localIP();
+  IPAddress ip = WiFi.softAPIP();
+
+  ESP_LOGI(FPA422_TAG, "ESP32 IP as soft AP: %s",
+           (WiFi.softAPIP().toString()).c_str());
+
+  m_WifiStarted = true;
+  TimeForNext1_2s = millis() + 1200;
+  TimeForNext12s = millis() + 12500;
+  m_WifiPeriodicalUpdateCounter = 0;
+  m_SlowWifiPeriodicalUpdateCounter = 0;
+
+  sprintf(LocalIPAddress, "%d.%d.%d.%d", localip[0], localip[1], localip[2],
+          localip[3]);
+  sprintf(SoftAPIPAddress, "%d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
+  Preferences networkpreferences;
+  networkpreferences.begin("credentials", false);
+  PisteNr = networkpreferences.getInt("pisteNr", 500);
+  networkpreferences.end();
+  Message10.SetPiste(PisteNr);
+  Message10.SetIPAddress((uint32_t)localip);
+  // Message10.Print();
+  AnnouncingPort = 65535 - (2 * PisteNr) + 1;
+  if (MyNetWork.IsExternalWifiAvailable()) {
+    SetCyranoStatus('1');
+  }
+#ifdef ALLOW_HARDWARESERIAL
+  StartHWSerial();
+#endif
+}
+
+void FPA422Handler::WifiPeriodicalUpdate() {
+  if (!m_FPA422Enabled)
+    return;
+  if (millis() > TimeForNext1_2s) {
+    if (0 == m_WifiPeriodicalUpdateCounter) {
+      AllProtocolsTransmitMessage(1);
+      AllProtocolsTransmitMessage(11);
+    }
+    if (1 == m_WifiPeriodicalUpdateCounter) {
+      AllProtocolsTransmitMessage(2);
+    }
+    if (2 == m_WifiPeriodicalUpdateCounter) {
+      AllProtocolsTransmitMessage(3);
+      TimeForNext1_2s = millis() + 1200;
+      m_WifiPeriodicalUpdateCounter = 0;
+      return;
+    }
+    m_WifiPeriodicalUpdateCounter++;
+    return;
+  }
+
+  if (millis() > TimeForNext12s) {
+    if (0 == m_SlowWifiPeriodicalUpdateCounter) {
+      WifiTransmitMessage(4);
+    }
+    if (1 == m_SlowWifiPeriodicalUpdateCounter) {
+      WifiTransmitMessage(5);
+    }
+    if (2 == m_SlowWifiPeriodicalUpdateCounter) {
+      WifiTransmitMessage(6);
+    }
+    if (3 == m_SlowWifiPeriodicalUpdateCounter) {
+      WifiTransmitMessage(7);
+    }
+    if (4 == m_SlowWifiPeriodicalUpdateCounter) {
+      WifiTransmitMessage(8);
+    }
+    if (5 == m_SlowWifiPeriodicalUpdateCounter) {
+      {
+        static const char kStateChars[] = {'F','H','P','W','E','W'};
+        OPP2::SystemState s = Opp2Handler::getInstance().getStateCopy();
+        int idx = static_cast<int>(s.apparatus_state.state);
+        Message10.SetMachineStatus(kStateChars[idx < 6 ? idx : 3]);
+      }
+      WifiTransmitMessage(10);
+      if (m_WifiStarted) {
+        udp.broadcastTo(SoftAPIPAddress, AnnouncingPort, TCPIP_ADAPTER_IF_AP);
+        udp.broadcastTo(LocalIPAddress, AnnouncingPort, TCPIP_ADAPTER_IF_STA);
+      }
+      TimeForNext12s = millis() + 12000;
+      m_SlowWifiPeriodicalUpdateCounter = 0;
+      return;
+    }
+    m_SlowWifiPeriodicalUpdateCounter++;
+    return;
+  }
+}
+
+/*void FPA422Handler::WifiTransmitMessage(int Type)
+{
+  if((Type < 1) || (Type > MAX_MESSAGE_TYPE))
+    return;
+  if(m_WifiStarted)
+  {
+    switch(Type)
+    {
+      case 1:
+      udp.broadcastTo(Message1.GetBuffer(),Message1.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message1.GetBuffer(),Message1.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 2:
+      udp.broadcastTo(Message2.GetBuffer(),Message2.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message2.GetBuffer(),Message2.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 3:
+      udp.broadcastTo(Message3.GetBuffer(),Message3.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message3.GetBuffer(),Message3.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 4:
+      udp.broadcastTo(Message4.GetBuffer(),Message4.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message4.GetBuffer(),Message4.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 5:
+
+      udp.broadcastTo(Message5.GetBuffer(),Message5.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message5.GetBuffer(),Message5.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA); break;
+
+      case 6:
+
+      udp.broadcastTo(Message6.GetBuffer(),Message6.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message6.GetBuffer(),Message6.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 7:
+      //udp.broadcastTo(Message7.GetBuffer(),Message7.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(MeMessage3ssage7.GetBuffer(),Message7.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA); break;
+
+      case 8:
+      udp.broadcastTo(Message8.GetBuffer(),Message8.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message8.GetBuffer(),Message8.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      case 9:
+      //udp.broadcastTo(Message9.GetBuffer(),Message9.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message9.GetBuffer(),Message9.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA); break;
+
+      case 10:
+      udp.broadcastTo(Message10.GetBuffer(),Message10.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_AP);
+      //udp.broadcastTo(Message9.GetBuffer(),Message9.GetCurrentSize(),
+UDPPort,TCPIP_ADAPTER_IF_STA);
+
+      break;
+
+      default:
+      ;
+    }
+  }
+
+}
+*/
+
+void FPA422Handler::WifiTransmitMessage(int Type) {
+  if ((Type < 1) || (Type > MAX_MESSAGE_TYPE))
+    return;
+
+  if (m_WifiStarted) {
+    udp.broadcastTo(Meassages[Type - 1]->GetBuffer(),
+                    Meassages[Type - 1]->GetCurrentSize(), UDPPort,
+                    TCPIP_ADAPTER_IF_AP);
+    NetWork &MyNetWork = NetWork::getInstance();
+    if (MyNetWork.IsExternalWifiAvailable())
+      udp.broadcastTo(Meassages[Type - 1]->GetBuffer(),
+                      Meassages[Type - 1]->GetCurrentSize(), UDPPort,
+                      TCPIP_ADAPTER_IF_STA);
+  }
+}
+
+void FPA422Handler::AllProtocolsTransmitMessage(int Type) {
+  if ((Type < 1) || (Type > MAX_MESSAGE_TYPE))
+    return;
+  if (m_WifiStarted) {
+    udp.broadcastTo(Meassages[Type - 1]->GetBuffer(),
+                    Meassages[Type - 1]->GetCurrentSize(), UDPPort,
+                    TCPIP_ADAPTER_IF_AP);
+    NetWork &MyNetWork = NetWork::getInstance();
+    if (MyNetWork.IsExternalWifiAvailable())
+      udp.broadcastTo(Meassages[Type - 1]->GetBuffer(),
+                      Meassages[Type - 1]->GetCurrentSize(), UDPPort,
+                      TCPIP_ADAPTER_IF_STA);
+  }
+#ifdef ALLOW_HARDWARESERIAL
+  MySerial.write(Meassages[Type - 1]->GetBuffer(),
+                 Meassages[Type - 1]->GetCurrentSize());
+
+#endif
+}
+
+#define MASK_ANY_ORANGE (MASK_ORANGE_L | MASK_ORANGE_R)
+
+void FPA422Handler::ProcessLightsChange(uint32_t eventtype) {
+  uint32_t event_data = eventtype & SUB_TYPE_MASK;
+  // if(!(event_data & ~MASK_ANY_ORANGE))  // no need to broadcast orange lights
+  // return;
+  Message1.SetRed(event_data & MASK_RED);
+  Message1.SetGreen(event_data & MASK_GREEN);
+  Message1.SetWhiteLeft(event_data & MASK_WHITE_L);
+  Message1.SetWhiteRight(event_data & MASK_WHITE_R);
+  Message11.SetContact((event_data & MASK_PARRY) != 0);
+  AllProtocolsTransmitMessage(1);
+  AllProtocolsTransmitMessage(11);
+  // Message1.Print();
+}
+
+void FPA422Handler::update(FencingStateMachine *subject, uint32_t eventtype) {
+  uint32_t event_data = eventtype & SUB_TYPE_MASK;
+  uint32_t maineventtype = eventtype & MAIN_TYPE_MASK;
+  mix_t PCardInfo;
+  mix_t TimeInfo;
+  char chrono[16];
+  char strRound[8];
+  int newseconds;
+  int currentRound, nrOfRounds;
+
+  switch (maineventtype) {
+
+  case EVENT_LIGHTS:
+    ProcessLightsChange(eventtype);
+    break;
+  case EVENT_WEAPON:
+    switch (event_data) {
+
+    case WEAPON_MASK_EPEE:
+      Message4.setWeapon(EPEE);
+      break;
+
+    case WEAPON_MASK_SABRE:
+      Message4.setWeapon(SABRE);
+      break;
+
+    case WEAPON_MASK_FOIL:
+      Message4.setWeapon(FOIL);
+      break;
+
+    default:
+      Message4.setWeapon(UNKNOWN);
+    }
+
+    // Message4.Print();
+    AllProtocolsTransmitMessage(4);
+
+    break;
+
+  case EVENT_SCORE_LEFT:
+    Message3.SetScoreLeft(event_data);
+    AllProtocolsTransmitMessage(3);
+
+    break;
+
+  case EVENT_SCORE_RIGHT:
+    Message3.SetScoreRight(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_TIMER_STATE:
+
+    if (eventtype & DATA_24BIT_MASK) {
+      // Blynk.setProperty(V0,"color",BLYNK_GREEN);
+      // Blynk.virtualWrite(V1,1);
+      Message2.SetTimerStatus('R');
+      AllProtocolsTransmitMessage(2);
+    } else {
+      // Blynk.setProperty(V0,"color",BLYNK_RED);
+      // Blynk.virtualWrite(V1,0);
+      Message2.SetTimerStatus('N');
+      AllProtocolsTransmitMessage(2);
+    }
+    break;
+  case EVENT_TIMER:
+    newseconds = event_data & (DATA_BYTE1_MASK | DATA_BYTE2_MASK);
+
+    TimeInfo.theDWord = eventtype & DATA_24BIT_MASK;
+    m_seconds = TimeInfo.theBytes[1];
+    m_minutes = TimeInfo.theBytes[2];
+    m_hundredths = TimeInfo.theBytes[0];
+    if (previous_seconds != newseconds) {
+      // subject->GetFormattedStringTime(chrono,2,0);
+      // Blynk.virtualWrite(V0, chrono);
+      Message2.SetTime(m_minutes, m_seconds, m_hundredths);
+      // Message2.SetTime(2,37,99);
+      AllProtocolsTransmitMessage(2);
+      previous_seconds = newseconds;
+    }
+
+    break;
+
+  case EVENT_ROUND:
+    currentRound = event_data & DATA_BYTE0_MASK;
+    nrOfRounds = (event_data & DATA_BYTE1_MASK) >> 8;
+    if (!currentRound || !nrOfRounds) {
+      sprintf(strRound, " ");
+
+    } else
+      sprintf(strRound, "%d/%d", currentRound, nrOfRounds);
+    if (255 == currentRound)
+      Message3.SetRound(-1);
+    else
+      Message3.SetRound(currentRound);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_YELLOW_CARD_LEFT:
+    Message3.SetYellowCardLeft(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_YELLOW_CARD_RIGHT:
+    Message3.SetYellowCardRight(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_RED_CARD_LEFT:
+    Message3.SetRedCardLeft(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_RED_CARD_RIGHT:
+    Message3.SetRedCardRight(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_BLACK_CARD_LEFT:
+    Message3.SetBlackCardLeft(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_BLACK_CARD_RIGHT:
+    Message3.SetBlackCardRight(event_data);
+    AllProtocolsTransmitMessage(3);
+    break;
+
+  case EVENT_P_CARD:
+
+    PCardInfo.theDWord = eventtype & DATA_24BIT_MASK;
+    Message8.SetPCardLeft(PCardInfo.theBytes[0]);
+    Message8.SetPCardRight(PCardInfo.theBytes[1]);
+    AllProtocolsTransmitMessage(8);
+
+    break;
+
+  case EVENT_UW2F_TIMER:
+
+    TimeInfo.theDWord = eventtype & DATA_24BIT_MASK;
+    Message8.SetTime(TimeInfo.theBytes[2], TimeInfo.theBytes[1]);
+
+    AllProtocolsTransmitMessage(8);
+    break;
+
+  case EVENT_PRIO:
+    switch (event_data) {
+    case 2:
+      Message3.SetPrioRight();
+      break;
+    case 1:
+      Message3.SetPrioLeft();
+      break;
+    default:
+      Message3.SetNoPrio();
+    }
+    AllProtocolsTransmitMessage(3);
+    break;
+  }
+}
+
+/*void SetName(const char* name, size_t len = 20);
+void SetNOC(const char* NOC);*/
+
+void FPA422Handler::update(Opp2Handler *subject, uint32_t eventtype) {
+  // Runs in async_udp context (4 KB stack) — must not allocate or call
+  // getStateCopy(). Post to queue; fpa422Task does the actual work.
+  // Skip entirely when FPA422/video output is disabled (default) -- this
+  // is the ~100/sec-while-the-timer-runs path (every Opp2Handler state
+  // change, including every clock tick), so not queuing it at all here
+  // means processOpp2Event()'s getStateCopy() + 6-message rebuild + up to
+  // 12 UDP broadcasts never run, not just that their output goes unsent.
+  if (m_FPA422Enabled && m_EventQueue)
+    xQueueSend(m_EventQueue, &eventtype, 0);
+}
+
+void FPA422Handler::fpa422Task(void *pvParam) {
+  FPA422Handler *self = static_cast<FPA422Handler *>(pvParam);
+  uint32_t eventtype;
+  while (true) {
+    if (xQueueReceive(self->m_EventQueue, &eventtype, portMAX_DELAY) == pdTRUE)
+      self->processOpp2Event(eventtype);
+  }
+}
+
+void FPA422Handler::processOpp2Event(uint32_t eventtype) {
+  // Machine status ('W','H','F','P','E') — state byte lives in event low byte.
+  // LOCKED/UNLOCKED share the same main type but are not machine status chars.
+  if (EVENT_CYRANO_STATE == (eventtype & MAIN_TYPE_MASK) &&
+      eventtype != EVENT_CYRANO_STATE_LOCKED &&
+      eventtype != EVENT_CYRANO_STATE_UNLOCKED &&
+      eventtype != EVENT_CYRANO_SEND_INFO &&
+      eventtype != EVENT_CYRANO_SEND_NEXT &&
+      eventtype != EVENT_CYRANO_SEND_PREV) {
+    mix_t thestatus;
+    thestatus.theDWord = eventtype & DATA_24BIT_MASK;
+    Message10.SetMachineStatus(thestatus.theBytes[0]);
+    AllProtocolsTransmitMessage(10);
+    return;
+  }
+
+  OPP2::SystemState state = Opp2Handler::getInstance().getStateCopy();
+
+  if (state.fencers.right.fencer.present) {
+    if (state.fencers.right.fencer.id[0] != '\0')
+      Message6.SetUID(state.fencers.right.fencer.id,
+                      strlen(state.fencers.right.fencer.id));
+    if (state.fencers.right.fencer.name[0] != '\0')
+      Message6.SetName(state.fencers.right.fencer.name,
+                       strlen(state.fencers.right.fencer.name));
+    if (state.fencers.right.fencer.nation[0] != '\0')
+      Message6.SetNOC(state.fencers.right.fencer.nation);
+  }
+
+  if (state.fencers.left.fencer.present) {
+    if (state.fencers.left.fencer.id[0] != '\0')
+      Message5.SetUID(state.fencers.left.fencer.id,
+                      strlen(state.fencers.left.fencer.id));
+    if (state.fencers.left.fencer.name[0] != '\0')
+      Message5.SetName(state.fencers.left.fencer.name,
+                       strlen(state.fencers.left.fencer.name));
+    if (state.fencers.left.fencer.nation[0] != '\0')
+      Message5.SetNOC(state.fencers.left.fencer.nation);
+  }
+
+  AllProtocolsTransmitMessage(5);
+  AllProtocolsTransmitMessage(6);
+
+  Message3.SetScoreLeft(state.score.left.score);
+  Message3.SetScoreRight(state.score.right.score);
+  Message3.SetYellowCardLeft(state.score.left.yellow_card ? 1 : 0);
+  Message3.SetYellowCardRight(state.score.right.yellow_card ? 1 : 0);
+  Message3.SetRedCardLeft(state.score.left.red_cards);
+  Message3.SetRedCardRight(state.score.right.red_cards);
+  Message3.SetBlackCardLeft(state.score.left.black_card ? 1 : 0);
+  Message3.SetBlackCardRight(state.score.right.black_card ? 1 : 0);
+  switch (state.score.priority) {
+    case OPP2::Priority::LEFT:  Message3.SetPrioLeft();  break;
+    case OPP2::Priority::RIGHT: Message3.SetPrioRight(); break;
+    default:                    Message3.SetNoPrio();    break;
+  }
+  Message3.SetRound(state.match.round);
+  AllProtocolsTransmitMessage(3);
+
+  uint32_t t   = state.clock.time_ms;
+  uint8_t  min = t / 60000;
+  uint8_t  sec = (t % 60000) / 1000;
+  uint8_t  hun = (t % 1000) / 10;
+  Message2.SetTime(min, sec, hun);
+  Message2.SetTimerStatus(state.clock.running ? 'R' : 'N');
+  AllProtocolsTransmitMessage(2);
+
+  switch (state.match.weapon) {
+    case OPP2::Weapon::EPEE:  Message4.setWeapon(EPEE);  break;
+    case OPP2::Weapon::SABRE: Message4.setWeapon(SABRE); break;
+    case OPP2::Weapon::FOIL:  Message4.setWeapon(FOIL);  break;
+    default:                  Message4.setWeapon(UNKNOWN); break;
+  }
+  AllProtocolsTransmitMessage(4);
+
+  Message8.SetPCardLeft(state.uw2f.left.p_card);
+  Message8.SetPCardRight(state.uw2f.right.p_card);
+  AllProtocolsTransmitMessage(8);
+}

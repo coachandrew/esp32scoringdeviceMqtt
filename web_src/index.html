@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Remote</title>
+  <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="stylesheet" type="text/css" href="style.css">
+</head>
+<body>
+
+  <!-- Same portrait-lock fallback as the Favero_OPP2 remote (its own
+       CLAUDE.md "Mobile web / PWA gotchas" section): screen.orientation.lock()
+       needs fullscreen (and WebKit never implements it at all), so CSS
+       `orientation: landscape` is the only signal that reliably catches
+       every device/browser combination -- but that signal doesn't
+       distinguish "phone turned sideways" from "browser window that's just
+       wider than tall" (a laptop can't be rotated at all). A full-screen
+       block was too harsh for the latter case, so this is a small
+       dismissible toast instead of an overlay: it nudges without blocking
+       the page underneath. Shown/hidden and dismissed via app.js. -->
+  <div id="rotateToast" class="rotate-toast" role="status">
+    <span>Rotate your device to portrait for the best fit.
+      <span class="rotate-toast-ios-hint">(iPhone/iPad: enable Rotation Lock
+        in Control Center.)</span></span>
+    <button id="rotateToastClose" class="rotate-toast-close" aria-label="Dismiss">&times;</button>
+  </div>
+
+  <!-- Shown once the WiFi menu button's long-press actually fires the
+       reboot (see app.js/WifiSetupMode.h) -- unlike OTA, this can't just
+       navigate to the setup page: the device comes back up as its own
+       separate access point (a different network entirely), so the
+       browser can't reach it until the user manually rejoins that
+       network. Blocking the whole page here is fine (unlike the rotate
+       toast) -- the live server this page is talking to is genuinely
+       going away in under a second, so there's nothing left to interact
+       with underneath regardless. -->
+  <div id="wifiRebootOverlay" class="wifi-reboot-overlay">
+    <div class="wifi-reboot-box">
+      <p><strong>Rebooting into WiFi setup mode&hellip;</strong></p>
+      <ol>
+        <li>Wait a few seconds for the device to restart.</li>
+        <li>On this phone/laptop, join the device's own WiFi network
+          (its name starts with <code>Piste_</code>).</li>
+        <li>Then tap: <a id="wifiRebootLink" href="http://192.168.4.1/wifi">192.168.4.1/wifi</a></li>
+      </ol>
+      <p class="wifi-reboot-hint">The link won't load until step 2 is done --
+        this page has no way to switch your WiFi network for you.</p>
+    </div>
+  </div>
+
+  <!-- Bottom-nav glyphs, inline as an SVG sprite -- exact path data for
+       prev/next/home ported from Favero_OPP2/data/index.html (already
+       validated there: rendered and visually compared against the
+       original SquareLine-kit PNGs before that project switched to
+       inline SVG). icon-cog added 2026-08-13 (standard Material Design
+       glyph, not Favero_OPP2-sourced) to give the center nav button the
+       same Home<->Settings toggle Favero_OPP2's own 5-position sequence
+       has -- see app.js's updateCenterButton(). -->
+  <svg style="display:none" aria-hidden="true">
+    <symbol id="icon-prev" viewBox="0 0 24 24">
+      <path d="M16 5 L6 12 L16 19 Z" fill="#17375E" stroke="#17375E" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="icon-next" viewBox="0 0 24 24">
+      <path d="M8 5 L18 12 L8 19 Z" fill="#17375E" stroke="#17375E" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="icon-home" viewBox="0 0 24 24">
+      <path d="M12 4 L20 12 L15.5 12 L15.5 20 L8.5 20 L8.5 12 L4 12 Z" fill="#17375E" stroke="#17375E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+    </symbol>
+    <!-- Standard Material Design "settings" gear glyph (Apache-2.0) --
+         filled path, no stroke (unlike the others -- stroking this one
+         would blob the teeth together). Shown on the center nav button
+         only while on Main, replacing the home icon -- see app.js
+         updateCenterButton(). -->
+    <symbol id="icon-cog" viewBox="0 0 24 24">
+      <path fill="#17375E" d="M19.14,12.94c0.04,-0.3,0.06,-0.61,0.06,-0.94c0,-0.32,-0.02,-0.64,-0.07,-0.94l2.03,-1.58c0.18,-0.14,0.23,-0.41,0.12,-0.61l-1.92,-3.32c-0.12,-0.22,-0.37,-0.29,-0.59,-0.22l-2.39,0.96c-0.5,-0.38,-1.03,-0.7,-1.62,-0.94L14.4,2.81c-0.04,-0.24,-0.24,-0.41,-0.48,-0.41h-3.84c-0.24,0,-0.43,0.17,-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22,-0.08,-0.47,0,-0.59,0.22L2.74,8.87C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58c-0.18,0.14,-0.23,0.41,-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39,-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44,-0.17,0.47,-0.41l0.36,-2.54c0.59,-0.24,1.13,-0.56,1.62,-0.94l2.39,0.96c0.22,0.08,0.47,0,0.59,-0.22l1.92,-3.32c0.12,-0.22,0.07,-0.47,-0.12,-0.61L19.14,12.94z M12,15.6c-1.98,0,-3.6,-1.62,-3.6,-3.6s1.62,-3.6,3.6,-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/>
+    </symbol>
+  </svg>
+
+  <section id="viewMain" class="remote-view">
+    <div class="atlas-panel atlas-panel-main">
+      <div class="atlas-top-row">
+        <div class="atlas-score-col atlas-score-col-left">
+          <button id="btnScoreLeft" class="atlas-score atlas-score-left">--</button>
+        </div>
+        <div class="atlas-center">
+          <div id="clockText" class="atlas-timer">-:--</div>
+            <div id="timerAdjustMain" class="atlas-timer-adjust-main" style="display:none">
+              <div class="atlas-secondary-row">
+                <button id="btnTimerMinuteDownMain" class="atlas-btn">-1 min</button>
+                <button id="btnTimerMinuteUpMain" class="atlas-btn">+1 min</button>
+              </div>
+              <div class="atlas-secondary-row">
+                <button id="btnTimerSecondDownMain" class="atlas-btn">-1 sec</button>
+                <button id="btnTimerSecondUpMain" class="atlas-btn">+1 sec</button>
+              </div>
+            </div>
+          <div class="atlas-round">Round <span id="roundText">--</span></div>
+        </div>
+        <div class="atlas-score-col atlas-score-col-right">
+          <button id="btnScoreRight" class="atlas-score atlas-score-right">--</button>
+        </div>
+      </div>
+
+      <!-- Extra convenience only -- hidden by default (see .atlas-pm-mini,
+           shown above a min-height breakpoint), same as Favero_OPP2. The
+           score itself (bindLongPress above) is always the primary +/-
+           control regardless of screen size; these are never the only way
+           to do it. -->
+      <div class="atlas-pm-row-mini">
+        <div class="atlas-pm-mini">
+          <button class="atlas-mini-btn" id="btnPlusLeft">+</button>
+          <button class="atlas-mini-btn" id="btnMinusLeft">-</button>
+        </div>
+        <div class="atlas-pm-mini">
+          <button class="atlas-mini-btn" id="btnPlusRight">+</button>
+          <button class="atlas-mini-btn" id="btnMinusRight">-</button>
+        </div>
+      </div>
+
+      <!-- Score itself is the +/- control (tap = point, long-press = undo),
+           same as Favero_OPP2's compact layout -- frees vertical space for
+           Start/Stop, which needs to be hit confidently without looking. -->
+      <button class="atlas-btn atlas-btn-hero" id="btnStartStop">
+        Start/Stop
+        <span id="pisteLabel" class="atlas-btn-hero-sub">--</span>
+      </button>
+      <a class="atlas-btn atlas-wide" href="/remote-iphone">IPHONE</a>
+      <button class="atlas-btn atlas-btn-auto" id="btnAutoRefMain">AutoRef</button>
+
+      <div class="atlas-secondary-row">
+        <button class="atlas-btn" id="btnNextPeriod">Next Period</button>
+        <button id="btnReset" class="atlas-btn atlas-danger">Reset</button>
+      </div>
+
+      <div id="statusLineMain" class="status-line"></div>
+    </div>
+  </section>
+
+  <section id="viewPenalties" class="remote-view">
+    <div class="atlas-panel">
+
+      <div class="atlas-status-row">
+        <span class="atlas-status-sq atlas-status-sq-yellow" id="cardStatusLeftYellow"></span>
+        <span class="atlas-status-sq atlas-status-sq-red" id="cardStatusLeftRed"></span>
+        <span class="atlas-status-sq atlas-status-sq-black" id="cardStatusLeftBlack"></span>
+        <span class="atlas-status-sq atlas-status-sq-black" id="cardStatusRightBlack"></span>
+        <span class="atlas-status-sq atlas-status-sq-red" id="cardStatusRightRed"></span>
+        <span class="atlas-status-sq atlas-status-sq-yellow" id="cardStatusRightYellow"></span>
+      </div>
+
+      <!-- Yellow/Red/Black all have a real local undo here (long-press),
+           unlike Favero_OPP2 where the Favero hardware's yellow LED is a
+           raw IR toggle with no "undo" of its own -- this device owns FSM
+           state directly (UI_INPUT_*_DECR events, FencingStateMachine.cpp),
+           so every card type gets a proper give/undo pair. -->
+      <div class="atlas-give-row atlas-give-row-first">
+        <button id="btnYellowLeft" class="atlas-btn atlas-give-btn atlas-badge-yellow">Y</button>
+        <button id="btnYellowRight" class="atlas-btn atlas-give-btn atlas-badge-yellow">Y</button>
+      </div>
+      <div class="atlas-give-row">
+        <button id="btnRedLeft" class="atlas-btn atlas-give-btn atlas-badge-red">R</button>
+        <button id="btnRedRight" class="atlas-btn atlas-give-btn atlas-badge-red">R</button>
+      </div>
+      <div class="atlas-give-row atlas-give-row-last">
+        <button id="btnBlackLeft" class="atlas-btn atlas-give-btn atlas-badge-black">B</button>
+        <button id="btnBlackRight" class="atlas-btn atlas-give-btn atlas-badge-black">B</button>
+      </div>
+
+      <!-- UW2F/P-card ordinal (1-5, opp2_types.h UW2FSide::p_card), bucketed
+           onto the same yellow/red/black status squares as row 1 -- single
+           button, both sides at once (UI_INPUT_P_CARD has no side
+           parameter in this firmware, confirmed by reading
+           UDPIOHandler.cpp's oprcp_translate(): mutual passivity is already
+           a both-sides concept here, matching Favero_OPP2's design). -->
+      <div class="atlas-status-row">
+        <span class="atlas-status-sq atlas-status-sq-yellow" id="pcardStatusLeftYellow">P</span>
+        <span class="atlas-status-sq atlas-status-sq-red" id="pcardStatusLeftRed">P</span>
+        <span class="atlas-status-sq atlas-status-sq-black" id="pcardStatusLeftBlack">P</span>
+        <span class="atlas-status-sq atlas-status-sq-black" id="pcardStatusRightBlack">P</span>
+        <span class="atlas-status-sq atlas-status-sq-red" id="pcardStatusRightRed">P</span>
+        <span class="atlas-status-sq atlas-status-sq-yellow" id="pcardStatusRightYellow">P</span>
+      </div>
+      <button id="btnUW2F" class="atlas-btn atlas-btn-auto">UW2F</button>
+      <button id="btnAutoRef" class="atlas-btn atlas-btn-auto">AutoRef</button>
+
+      <div class="atlas-secondary-row atlas-gap-top">
+        <button id="btnTimerMinuteDownPenalty" class="atlas-btn">-1 min</button>
+        <button id="btnTimerMinuteUpPenalty" class="atlas-btn">+1 min</button>
+      </div>
+      <div class="atlas-secondary-row">
+        <button id="btnTimerSecondDownPenalty" class="atlas-btn">-1 sec</button>
+        <button id="btnTimerSecondUpPenalty" class="atlas-btn">+1 sec</button>
+      </div>
+
+      <!-- UI_INPUT_PRIO also has no side parameter (same file) -- it's a
+           draw/toggle, not a per-side button. -->
+      <div class="atlas-prio-row">
+        <span class="atlas-prio-sq atlas-prio-sq-left" id="prioIndicatorLeft"></span>
+        <button id="btnPrio" class="atlas-btn atlas-btn-auto">PRIO</button>
+        <span class="atlas-prio-sq atlas-prio-sq-right" id="prioIndicatorRight"></span>
+      </div>
+
+      <button id="btnRestoreUw2f" class="atlas-btn atlas-btn-auto">Undo UW2F Timer Reset</button>
+
+      <div id="statusLinePenalties" class="status-line"></div>
+    </div>
+  </section>
+
+  <!-- Match/lifecycle (OPP2) view. Fencer name/NOC entry deliberately
+       omitted (2026-08-13 explicit decision) -- it needs
+       Opp2Handler::updateFencersExternal(fencers, InputProtocol source),
+       and InputProtocol only has NONE/OPP2/CYRANO (no generic "local/web"
+       value); mislabeling the source could interact badly with the
+       Protocol Priority auto-detect system if a real CMS is also present.
+       Lifecycle (Prev/Begin/Next/End) doesn't have this problem -- it goes
+       through the same UI_INPUT_* -> InputChanged() path as every other
+       button here. Weapon/Format cycling used to live on this view too;
+       moved to the Menu/Settings view -- see its comment there. -->
+  <section id="viewMatch" class="remote-view">
+    <div class="atlas-panel">
+      <div class="match-status-line">
+        State: <span id="matchState">--</span><br>
+        Match #<span id="matchNum">--</span> &middot; Round <span id="matchRound">--</span>
+      </div>
+
+      <!-- Only shown once a CMS has actually sent fencer identity (OPP2's
+           Person.present, see Opp2Handler.h) -- hidden by default here and
+           toggled visible in app.js's poll(), not left to render "--" for
+           a device with no CMS attached at all. -->
+      <div id="fencersLine" class="match-status-line" style="display:none">
+        <span id="fencerLeftName">--</span> (<span id="fencerLeftNoc">--</span>)
+        vs
+        <span id="fencerRightName">--</span> (<span id="fencerRightNoc">--</span>)
+      </div>
+
+      <div class="atlas-secondary-row">
+        <button class="atlas-btn" id="btnCyranoPrev">&laquo; Prev</button>
+        <button class="atlas-btn" id="btnCyranoBegin">Begin</button>
+        <button class="atlas-btn" id="btnCyranoNext">Next &raquo;</button>
+      </div>
+
+      <button class="atlas-btn atlas-danger atlas-wide" id="btnCyranoEnd">End</button>
+
+      <!-- Swap has a complete handler (Opp2Handler::ProcessUIEvents(),
+           UI_SWAP_FENCERS case) -- just never had a route/button before
+           this. Reserve L/R are routed too (2026-08-23, explicit request)
+           but currently do nothing visible: no OPP2 state field exists
+           yet to hold the flag (CLAUDE.md's "Known OPP2 spec gaps" --
+           reserve_active isn't on OPP2::FencerSide). -->
+      <button class="atlas-btn atlas-wide atlas-gap-top" id="btnSwapFencers">Swap Fencers</button>
+      <div class="atlas-secondary-row atlas-gap-top">
+        <button class="atlas-btn" id="btnReserveLeft">Reserve L</button>
+        <button class="atlas-btn" id="btnReserveRight">Reserve R</button>
+      </div>
+
+      <div id="statusLineMatch" class="status-line"></div>
+    </div>
+  </section>
+
+  <!-- Admin/config menu -- reachable by swiping/nav-stepping past Match
+       (end of NAV_SEQUENCE, see app.js), or via the cogwheel that
+       replaces the center nav icon while on Main. WiFi/Settings/OTA
+       navigate the browser to a page served elsewhere
+       (WifiSetupMode/AppSettings/ElegantOTA respectively); Full reset
+       reboots the device. Weapon/Format below do poll live state
+       (matchWeapon/matchFormat, same as on the other three views) --
+       everything else here is a one-shot action with nothing to poll.
+       #chkAutoFullscreen is the replacement for the old always-visible
+       floating toggle button (see app.js's Fullscreen IIFE) -- fullscreen
+       is now entered automatically on first tap elsewhere on the page,
+       this checkbox is only the opt-out/opt-back-in escape hatch, so it
+       lives here instead of floating on top of every screen. -->
+  <section id="viewMenu" class="remote-view">
+    <div class="atlas-panel">
+      <!-- Weapon/Format moved here from the Match view -- both are
+           device/session config, not per-bout actions, so they fit better
+           alongside WiFi/OTA/etc than next to Prev/Begin/Next/End. Cycle
+           only for both (Foil->Epee->Sabre->... / Pool->DE->Team->...) --
+           FencingStateMachine has no "set X directly" UI_INPUT event for
+           either (confirmed by reading it). -->
+      <button id="btnCycleWeapon" class="atlas-btn atlas-wide">Weapon: <span id="matchWeapon">--</span> (tap to cycle)</button>
+      <button id="btnCycleRound" class="atlas-btn atlas-wide">Format: <span id="matchFormat">--</span> (tap to cycle)</button>
+      <!-- UI_CYCLE_BRIGHTNESS already existed and is already handled by
+           both TimeScoreDisplay and WS2812BLedStrip (Low->Normal->High->
+           UltraHigh->Low, confirmed by reading both) -- it just had no
+           route or button anywhere yet, same situation UI_INPUT_ROUND was
+           in before btnCycleRound. No live level to show here (unlike
+           Weapon/Format, nothing in /api/state reports it), so no span. -->
+      <button id="btnCycleBrightness" class="atlas-btn atlas-wide">Brightness (tap to cycle)</button>
+      <div class="atlas-timer-adjust">
+        <span class="atlas-timer-adjust-label">Adjust timer</span>
+        <div class="atlas-secondary-row">
+          <button id="btnTimerMinuteDown" class="atlas-btn">-1 min</button>
+          <button id="btnTimerMinuteUp" class="atlas-btn">+1 min</button>
+        </div>
+        <div class="atlas-secondary-row">
+          <button id="btnTimerSecondDown" class="atlas-btn">-1 sec</button>
+          <button id="btnTimerSecondUp" class="atlas-btn">+1 sec</button>
+        </div>
+      </div>
+      <button class="atlas-btn atlas-wide" id="btnMenuWifi">WiFi</button>
+      <button class="atlas-btn atlas-wide" id="btnMenuSettings">Settings</button>
+      <button class="atlas-btn atlas-wide" id="btnMenuOta">OTA Update</button>
+      <!-- Intent, not momentary state -- see app.js's Fullscreen IIFE for
+           why this has to be a checkbox and not a button. Checked (the
+           default) means "auto-recover into fullscreen on the next tap
+           anywhere", independent of whether fullscreen happens to be
+           active right now -- an OS/browser-forced exit (notification
+           shade, back-gesture, split-screen, ...) never touches this, so
+           the very next tap still self-heals. Only unchecking it here
+           stops that recovery, until it's checked again. -->
+      <label class="atlas-checkbox-row" for="chkAutoFullscreen">
+        <input type="checkbox" id="chkAutoFullscreen" checked>
+        Stay in fullscreen
+      </label>
+      <button class="atlas-btn atlas-danger atlas-wide" id="btnMenuFullReset">Full Reset</button>
+      <div id="statusLineMenu" class="status-line"></div>
+    </div>
+  </section>
+
+  <!-- Fixed bottom nav, ported from Favero_OPP2's .bottom-nav structure
+       (icons, translucent-circle press feedback, position:fixed) rather
+       than the earlier text-button version -- restored per explicit
+       request once a 3rd screen (this Match view) made a linear
+       prev/center/next sequence worth it again, matching Favero_OPP2's
+       own reasoning for building it that way in the first place. Main
+       sits in the middle of the original three (like Favero_OPP2's own
+       "Home"), Penalties before it, Match after; Menu was appended at the
+       end 2026-08-13, reachable by stepping/swiping past Match, or via
+       the center icon's cog shortcut while on Main. Center icon jumps to
+       Main from Penalties/Match/Menu, and to Menu from Main -- see
+       app.js's updateCenterButton()/navCenter handler. -->
+  <nav id="bottomNav" class="bottom-nav">
+    <button id="navLeft" class="bottom-nav-btn" aria-label="Previous">
+      <span class="icon-glyph"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-prev" xlink:href="#icon-prev"/></svg></span>
+    </button>
+    <button id="navCenter" class="bottom-nav-btn bottom-nav-center" aria-label="Main">
+      <span class="icon-glyph"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-home" xlink:href="#icon-home"/></svg></span>
+    </button>
+    <button id="navRight" class="bottom-nav-btn" aria-label="Next">
+      <span class="icon-glyph"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-next" xlink:href="#icon-next"/></svg></span>
+    </button>
+  </nav>
+
+  <script src="app.js"></script>
+
+</body>
+</html>
