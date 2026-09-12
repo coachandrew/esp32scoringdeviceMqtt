@@ -19,6 +19,7 @@ class RepeaterSender : public Observer<FencingStateMachine>, public SingletonMix
         void BroadcastHeartBeat();
         void RepeatLastMessage();
         void begin();
+        int PisteId() const { return m_message.piste_ID; }
 
     protected:
 

@@ -42,6 +42,8 @@ static const SettingDescriptor kSettings[] = {
     {"MuteBuzzer", "scoringdevice", "Mute Buzzer", SettingType::BOOL, "N", 1},
     {"RepeaterMode", "scoringdevice", "Is this a repeater", SettingType::BOOL,
      "N", 1},
+    {"PoolRole", "scoringdevice", "Pool device role", SettingType::STRING,
+     "STANDALONE", 12},
     {"Powersave", "scoringdevice", "Deep Sleep", SettingType::BOOL, "N", 1},
     {"MasterPiste", "scoringdevice", "Piste to repeat", SettingType::INT32,
      "-1", 8},

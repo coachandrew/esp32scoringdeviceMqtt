@@ -75,6 +75,34 @@ void OnDataRecvMaster(const unsigned char * mac_addr, const uint8_t *incomingDat
     */
 }
 
+#if ESP_IDF_VERSION_MAJOR >= 5
+void OnPoolControlRecv(const esp_now_recv_info_t *recv_info,
+                       const uint8_t *incomingData, int len) {
+#else
+void OnPoolControlRecv(const uint8_t *mac_addr, const uint8_t *incomingData,
+                       int len) {
+#endif
+  if (len != static_cast<int>(sizeof(PoolControl::Message))) return;
+
+  PoolControl::Message message;
+  memcpy(&message, incomingData, sizeof(message));
+  if (!PoolControl::isValid(message) ||
+      message.kind != PoolControl::MessageKind::ASSIGN_BOUT) {
+    return;
+  }
+
+  RepeaterSender &sender = RepeaterSender::getInstance();
+  if (message.targetPisteId != static_cast<uint16_t>(sender.PisteId())) {
+    return;
+  }
+
+  ESP_LOGI(REPEATER_SND_TAG,
+           "POOL ASSIGN event=%lu pool=%s flight=%u bout=%lu fencers=%u-%u",
+           static_cast<unsigned long>(message.eventId), message.poolId,
+           message.flightNumber, static_cast<unsigned long>(message.boutId),
+           message.leftFencerId, message.rightFencerId);
+}
+
 void RepeaterSender::begin()
 {
     // Init ESP-NOW
@@ -86,6 +114,7 @@ void RepeaterSender::begin()
   // Once ESPNow is successfully Init, we will register for Send CB to
   // get the status of Trasnmitted packet
   esp_now_register_send_cb(OnDataSentMaster);
+  esp_now_register_recv_cb(OnPoolControlRecv);
 
   constexpr uint8_t kEspNowChannel = 5;
   esp_err_t channelResult =

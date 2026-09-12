@@ -25,6 +25,7 @@
 #include "FencingStateMachine.h"
 #include "FlashWriteGuard.h"
 #include "Opp2Handler.h"
+#include "PoolNodeRole.h"
 #include "RTOSSettings.h"
 #include "RepeaterReceiver.h"
 #include "RepeaterSender.h"
@@ -80,6 +81,7 @@ WebRemoteHandler *MyWebRemoteHandler;
 AppSettings *MyAppSettings;
 
 bool bIsRepeater = false;
+PoolNodeRole poolNodeRole = PoolNodeRole::STANDALONE;
 bool bEnableDeepSleep = false;
 int FactoryResetCounter = 50;
 static TaskHandle_t ArduinoTaskHandle = nullptr;
@@ -128,11 +130,18 @@ void setup() {
   Preferences mypreferences;
   mypreferences.begin("scoringdevice", RO_MODE);
   bIsRepeater = mypreferences.getBool("RepeaterMode", false);
+  poolNodeRole = readPoolNodeRole(mypreferences);
+  int configuredPiste = mypreferences.getInt("pisteNr", -1);
   bEnableDeepSleep = mypreferences.getBool("Powersave", false);
   bool DisableBrownOut = mypreferences.getBool("DisableBrownout", true);
   FlashWriteGuard::init(DisableBrownOut); // capture brownout register, disable
                                           // detection globally
   mypreferences.end();
+
+  ESP_LOGI(SET_UP_TAG, "Pool role=%s piste=%d legacyRepeater=%s",
+           poolNodeRoleName(poolNodeRole),
+           configuredPiste,
+           bIsRepeater ? "yes" : "no");
 
   MyNetWork = &NetWork::getInstance();
   MyNetWork->begin();
@@ -155,7 +164,7 @@ void setup() {
 
   // In repeater mode don't start these 2 tasks
 
-  if (!bIsRepeater) {
+  if (poolNodeRole != PoolNodeRole::STANDALONE || !bIsRepeater) {
     ESP_LOGI(SET_UP_TAG, "%s", "Bwahahaaha I am the master!");
     MyCyranoHandler = &CyranoHandler::getInstance();
     MyStatemachine->ResetAll();
@@ -272,7 +281,7 @@ void loop() {
     }
   */
   vTaskDelay(1 / portTICK_PERIOD_MS);
-  if (!bIsRepeater) {
+  if (poolNodeRole != PoolNodeRole::STANDALONE || !bIsRepeater) {
     MyFPA422Handler->WifiPeriodicalUpdate();
     esp_task_wdt_reset();
     vTaskDelay(1 / portTICK_PERIOD_MS);
