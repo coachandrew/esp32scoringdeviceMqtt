@@ -1,8 +1,6 @@
 //Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #ifndef REPEATERDEFS_H
 #define REPEATERDEFS_H
-#include "PoolControlProtocol.h"
-
 enum MessageType_t {EVENT, HEARTBEAT, PAIRING_REQUEST};
 typedef struct struct_message {
   MessageType_t type;

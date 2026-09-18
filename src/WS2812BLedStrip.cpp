@@ -560,17 +560,17 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
       break;
 
     case 1:
-      m_YellowPCardLeft = true;
-      m_RedPCardLeft = 0;
-      break;
-
-    case 2:
-      m_YellowPCardLeft = true;
+      m_YellowPCardLeft = false;
       m_RedPCardLeft = 1;
       break;
 
+    case 2:
+      m_YellowPCardLeft = false;
+      m_RedPCardLeft = 2;
+      break;
+
     case 4:
-      m_YellowPCardLeft = true;
+      m_YellowPCardLeft = false;
       m_RedPCardLeft = 2;
       break;
     }
@@ -582,17 +582,17 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
       break;
 
     case 1:
-      m_YellowPCardRight = true;
-      m_RedPCardRight = 0;
-      break;
-
-    case 2:
-      m_YellowPCardRight = true;
+      m_YellowPCardRight = false;
       m_RedPCardRight = 1;
       break;
 
+    case 2:
+      m_YellowPCardRight = false;
+      m_RedPCardRight = 2;
+      break;
+
     case 4:
-      m_YellowPCardRight = true;
+      m_YellowPCardRight = false;
       m_RedPCardRight = 2;
       break;
     }

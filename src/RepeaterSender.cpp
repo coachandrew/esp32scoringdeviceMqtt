@@ -5,12 +5,14 @@
 #include <Preferences.h>
 #include "esp_err.h"
 #include "esp_log.h"
+#include <HardwareSerial.h>
 // esp_wifi_get_channel() needs this directly -- used to come in
 // transitively via network.h's now-removed <WiFiManager.h> include.
 #include <esp_wifi.h>
 static const char* REPEATER_SND_TAG = "Repeater Sender";
+static HardwareSerial MatrixSerial(2);
 
-static uint16_t uartCrc16(const uint8_t *data, size_t length) {
+static uint16_t MatrixUartCrc16(const uint8_t *data, size_t length) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < length; ++i) {
     crc ^= data[i];
@@ -21,24 +23,23 @@ static uint16_t uartCrc16(const uint8_t *data, size_t length) {
   return crc;
 }
 
-static void sendUartFrame(const struct_message &message) {
+static void SendMatrixUart(const struct_message &message) {
   const uint8_t *payload = reinterpret_cast<const uint8_t *>(&message);
   const uint8_t length = sizeof(message);
-  const uint16_t crc = uartCrc16(payload, length);
-  Serial.write(0xA5);
-  Serial.write(0x5A);
-  Serial.write(length);
-  Serial.write(payload, length);
-  Serial.write(static_cast<uint8_t>(crc & 0xFF));
-  Serial.write(static_cast<uint8_t>((crc >> 8) & 0xFF));
+  const uint16_t crc = MatrixUartCrc16(payload, length);
+  MatrixSerial.write(0xA5);
+  MatrixSerial.write(0x5A);
+  MatrixSerial.write(length);
+  MatrixSerial.write(payload, length);
+  MatrixSerial.write(static_cast<uint8_t>(crc & 0xFF));
+  MatrixSerial.write(static_cast<uint8_t>((crc >> 8) & 0xFF));
 }
 
 // using namespace std;
 
 RepeaterSender::RepeaterSender()
 {
-    //ctor
-
+  //ctor
 }
 
 RepeaterSender::~RepeaterSender()
@@ -75,36 +76,11 @@ void OnDataRecvMaster(const unsigned char * mac_addr, const uint8_t *incomingDat
     */
 }
 
-#if ESP_IDF_VERSION_MAJOR >= 5
-void OnPoolControlRecv(const esp_now_recv_info_t *recv_info,
-                       const uint8_t *incomingData, int len) {
-#else
-void OnPoolControlRecv(const uint8_t *mac_addr, const uint8_t *incomingData,
-                       int len) {
-#endif
-  if (len != static_cast<int>(sizeof(PoolControl::Message))) return;
-
-  PoolControl::Message message;
-  memcpy(&message, incomingData, sizeof(message));
-  if (!PoolControl::isValid(message) ||
-      message.kind != PoolControl::MessageKind::ASSIGN_BOUT) {
-    return;
-  }
-
-  RepeaterSender &sender = RepeaterSender::getInstance();
-  if (message.targetPisteId != static_cast<uint16_t>(sender.PisteId())) {
-    return;
-  }
-
-  ESP_LOGI(REPEATER_SND_TAG,
-           "POOL ASSIGN event=%lu pool=%s flight=%u bout=%lu fencers=%u-%u",
-           static_cast<unsigned long>(message.eventId), message.poolId,
-           message.flightNumber, static_cast<unsigned long>(message.boutId),
-           message.leftFencerId, message.rightFencerId);
-}
-
 void RepeaterSender::begin()
 {
+  MatrixSerial.begin(115200, SERIAL_8N1, 16, 17);
+  ESP_LOGI(REPEATER_SND_TAG, "Matrix UART started: RX=16 TX=17");
+
     // Init ESP-NOW
   if (esp_now_init() != ESP_OK) {
     ESP_LOGE(REPEATER_SND_TAG, "%s","Error initializing ESP-NOW");
@@ -114,15 +90,13 @@ void RepeaterSender::begin()
   // Once ESPNow is successfully Init, we will register for Send CB to
   // get the status of Trasnmitted packet
   esp_now_register_send_cb(OnDataSentMaster);
-  esp_now_register_recv_cb(OnPoolControlRecv);
 
-  constexpr uint8_t kEspNowChannel = 5;
-  esp_err_t channelResult =
-      esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
-  peerInfo.channel = kEspNowChannel;
+  uint8_t primary;
+  wifi_second_chan_t second;
+  esp_wifi_get_channel(&primary, &second);
+  peerInfo.channel = primary;
   peerInfo.ifidx = WIFI_IF_AP;
-  ESP_LOGI(REPEATER_SND_TAG, "ESP-NOW channel: %u (result=%d)",
-           kEspNowChannel, static_cast<int>(channelResult));
+  ESP_LOGI(REPEATER_SND_TAG, "Wifi channel: %d",peerInfo.channel);
 
   peerInfo.encrypt = false;
   Preferences networkpreferences;
@@ -152,7 +126,7 @@ void RepeaterSender::BroadcastHeartBeat()
   TimeToNextHeartbeat = millis() + HeartPeriod;
   m_message.type = HEARTBEAT;
   m_message.event = m_HeartbeatCounter++;
-  sendUartFrame(m_message);
+  SendMatrixUart(m_message);
   esp_err_t result = esp_now_send(m_broadcastAddress, (uint8_t *) &m_message, sizeof(m_message));
 }
 
@@ -162,19 +136,14 @@ void RepeaterSender::update (FencingStateMachine *subject, uint32_t eventtype)
   m_message.messagenumber = currentNewMessageCount++;
   m_message.event = eventtype;
   m_message.type = EVENT;
-  sendUartFrame(m_message);
+  SendMatrixUart(m_message);
   //esp_err_t result = esp_now_send(m_receiverAddress, (uint8_t *) &m_message, sizeof(m_message));
   esp_err_t result = esp_now_send(m_broadcastAddress, (uint8_t *) &m_message, sizeof(m_message));
-  if ((eventtype & MAIN_TYPE_MASK) == EVENT_TIMER_STATE) {
-    ESP_LOGI(REPEATER_SND_TAG, "Timer state %s seq=%ld send=%d",
-             (eventtype & DATA_BYTE0_MASK) ? "START" : "STOP",
-             m_message.messagenumber, static_cast<int>(result));
-  }
   m_nextResendTime = 0;
-  if ((eventtype & MAIN_TYPE_MASK) == EVENT_TIMER) {
-    if (eventtype & DATA_BYTE0_MASK)  // don't resend hundredths
+  if(eventtype && MAIN_TYPE_MASK == EVENT_TIMER){
+    if(eventtype && DATA_BYTE0_MASK)  // don't resend hundreths
       m_resendCount = 0;
-    return;
+      return;
   }
   if(eventtype && MAIN_TYPE_MASK == EVENT_LIGHTS)
     m_resendCount = 7;
@@ -186,7 +155,7 @@ void RepeaterSender::RepeatLastMessage(){
   if(m_resendCount){
     if(millis() > m_nextResendTime){
       esp_err_t result = esp_now_send(m_broadcastAddress, (uint8_t *) &m_message, sizeof(m_message));
-      sendUartFrame(m_message);
+      SendMatrixUart(m_message);
       m_resendCount--;
       m_nextResendTime = millis() + m_ResendDelta[m_resendCount];
     }

@@ -122,9 +122,6 @@ public:
    * \return The current value of m_Timerstate
    */
   TimerState_t GetTimerstate() { return m_Timerstate; }
-  bool IsTimerRunning() { return m_Timer.IsRunning(); }
-  uint8_t GetTimerMinutes() { return m_Timer.GetMinutes(); }
-  uint8_t GetTimerSeconds() { return m_Timer.GetSeconds(); }
   /** Set m_Timerstate
    * \param val New value to set
    */
@@ -193,7 +190,6 @@ public:
   void SetUW2FSecondsFromMs(uint32_t time_ms) { m_UW2FSeconds = (long)(time_ms / 1000); m_UW2FTimer.Seed(time_ms); }
   void SetPCardLeft(int count)  { m_PCardLeft  = count; }
   void SetPCardRight(int count) { m_PCardRight = count; }
-  bool CanAwardPCard() const;
   uint32_t MakeTimerEvent();
   void GetFormattedStringTime(char *Destination, int MinutePrecision,
                               int HundredthsPrecision) {

@@ -135,28 +135,6 @@ void WebRemoteHandler::registerUiRoute(const char *path, uint32_t eventtype) {
       }));
 }
 
-void WebRemoteHandler::registerTimerAdjustRoute(const char *path, bool minutes,
-                                                int delta) {
-  NetWork::getInstance().GetServer().on(
-      path, HTTP_POST, Guarded([minutes, delta](AsyncWebServerRequest *request) {
-        if (!AcquireRequestSlot(request))
-          return;
-        FencingStateMachine &fsm = FencingStateMachine::getInstance();
-        if (fsm.IsTimerRunning()) {
-          request->send(409, "text/plain", "timer running");
-          return;
-        }
-        uint8_t value = minutes ? fsm.GetTimerMinutes() : fsm.GetTimerSeconds();
-        int limit = minutes ? 3 : 59;
-        int adjusted = constrain((int)value + delta, 0, limit);
-        uint32_t event = EVENT_UI_INPUT |
-                         (minutes ? UI_SET_MINUTES : UI_SET_SECONDS) |
-                         ((uint32_t)adjusted << 8);
-        UDPIOHandler::getInstance().InputChanged(event);
-        request->send(200, "text/plain", "OK");
-      }));
-}
-
 // getStateCopy() (~500-600 bytes on the stack) is safe here -- this handler
 // runs on AsyncTCP's own service task, not the constrained ~4KB async_udp
 // task CLAUDE.md warns about (AsyncTCP.cpp: CONFIG_ASYNC_TCP_STACK_SIZE
@@ -270,15 +248,10 @@ void WebRemoteHandler::handleState(AsyncWebServerRequest *request) {
 
 void WebRemoteHandler::begin() {
   // Not "/" -- network.cpp's startCalibrationWebServer() already owns the
-  // exact path "/" (its own health-check handler, "Hi! I am ESP32."),
-  // registered first at boot; a duplicate exact-match registration here
-  // never won (confirmed: GET / kept returning the health-check text).
+  // exact path "/" (its own landing-page handler), registered first at
+  // boot; a duplicate exact-match registration here never won (confirmed:
+  // GET / kept returning startCalibrationWebServer()'s response).
   serveFlashAsset("/remote", index_html_gz, index_html_gz_len, "text/html");
-  // Keep the iPhone entry point feature-identical to the complete remote.
-  // The shared page already contains Safari-safe touch handling and layout
-  // rules; serving the same asset prevents the two remotes drifting apart.
-  serveFlashAsset("/remote-iphone", index_html_gz, index_html_gz_len,
-                  "text/html");
   serveFlashAsset("/style.css", style_css_gz, style_css_gz_len, "text/css");
   serveFlashAsset("/app.js", app_js_gz, app_js_gz_len, "application/javascript");
 
@@ -303,13 +276,8 @@ void WebRemoteHandler::begin() {
   registerUiRoute("/ui/black_card_right_decr", UI_INPUT_BLACK_CARD_RIGHT_DECR);
   registerUiRoute("/ui/p_card", UI_INPUT_P_CARD);
   registerUiRoute("/ui/p_card_undo", UI_INPUT_P_CARD_UNDO);
-  registerUiRoute("/ui/autoref", UI_INPUT_AUTOREF);
   registerUiRoute("/ui/prio", UI_INPUT_PRIO);
   registerUiRoute("/ui/restore_uw2f_timer", UI_INPUT_RESTORE_UW2F_TIMER);
-  registerTimerAdjustRoute("/ui/timer_minute_up", true, 1);
-  registerTimerAdjustRoute("/ui/timer_minute_down", true, -1);
-  registerTimerAdjustRoute("/ui/timer_second_up", false, 1);
-  registerTimerAdjustRoute("/ui/timer_second_down", false, -1);
 
   // Match/lifecycle (OPP2 view). Unlike the scoring/card events above,
   // these are handled directly in Opp2Handler::update(UDPIOHandler*), not

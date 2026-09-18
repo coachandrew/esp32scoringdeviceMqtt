@@ -69,39 +69,6 @@ void AutoRef::begin() {
   // printf("Autoref launched\n");
 }
 
-void AutoRef::enable() {
-  uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
-  enterAutoRefMode(now);
-}
-
-void AutoRef::startTimerAutomatically() {
-  m_automaticStartInProgress = true;
-  sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
-  m_automaticStartInProgress = false;
-}
-
-void AutoRef::cancelForManualStart() {
-  if (!m_enabled || m_automaticStartInProgress)
-    return;
-
-  printf("AutoRef cancelled by manual Start\n");
-  m_enabled = false;
-  m_state = AR_MATCH_OVER;
-  m_prevLights = 0;
-  m_peakLights = 0;
-}
-
-void AutoRef::enterAutoRefMode(uint32_t now) {
-  auto &strip = WS2812B_LedStrip::getInstance();
-  strip.ClearAll();
-  strip.startAnimation(EVENT_WS2812_AUTOREF_MODE);
-  setEnabled(true);
-  m_state = AR_AWARDING;
-  m_stateEnteredAt = now;
-  m_prevLights = 0;
-  m_peakLights = 0;
-}
-
 void AutoRef::update(LongHitDetector *subject, uint32_t eventtype) {
   // LongHitDetector::printEvent(eventtype);
   xQueueSend(m_queue, &eventtype, 0);
@@ -311,9 +278,15 @@ void AutoRef::handleLongPress(uint32_t lhdEvent, uint32_t now) {
     return;
   }
   if (!m_enabled) {
-    // Explicit UI action is the only way to enable AutoRef. Do not auto-start
-    // from sensor events: a normal double-long hit during play must not turn on
-    // the referee logic by itself.
+    // Double long press while disabled: enter AutoRef mode.
+    auto &strip = WS2812B_LedStrip::getInstance();
+    strip.ClearAll();
+    strip.startAnimation(EVENT_WS2812_AUTOREF_MODE);
+    setEnabled(true);
+    m_state = AR_AWARDING;
+    m_stateEnteredAt = now;
+    m_prevLights = 0;
+    m_peakLights = 0;
     return;
   }
 
@@ -382,7 +355,7 @@ void AutoRef::handleTimerZero(uint32_t ctx, uint32_t now) {
   case FIGHTING:
     if (!isLastRound) {
       // Not last round: FSM auto-advances to BREAK, start the break timer
-      startTimerAutomatically();
+      sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
     } else if (scoresEqual) {
       // Last round, tied: draw priority, play EGPA, then start overtime
       sendToFSM(EVENT_UI_INPUT | UI_INPUT_PRIO);
@@ -466,7 +439,7 @@ void AutoRef::checkTimeouts(uint32_t now) {
     if (now - m_stateEnteredAt >= AUTOREF_EGPA_DURATION_MS) {
       weapon_t w = FencingStateMachine::getInstance().GetMachineWeapon();
       if (w != SABRE)
-        startTimerAutomatically();
+        sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
       m_state = AR_ARMED;
       m_prevLights = 0;
       m_peakLights = 0;
@@ -474,7 +447,7 @@ void AutoRef::checkTimeouts(uint32_t now) {
     break;
   case AR_PERIOD_END:
     if (now - m_stateEnteredAt >= AUTOREF_PERIOD_END_DELAY_MS) {
-      startTimerAutomatically();
+      sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
       m_state = AR_ARMED;
       m_prevLights = 0;
       m_peakLights = 0;
@@ -482,15 +455,8 @@ void AutoRef::checkTimeouts(uint32_t now) {
     break;
   case AR_UW2F_PCARD_WAIT:
     if (now - m_stateEnteredAt >= AUTOREF_UW2F_PCARD_DELAY_MS) {
-      auto &fsm = FencingStateMachine::getInstance();
-      if (fsm.CanAwardPCard()) {
-        sendToFSM(EVENT_UI_INPUT | UI_INPUT_P_CARD);
-        m_state = AR_UW2F_RESUME_WAIT;
-      } else {
-        WS2812B_LedStrip::getInstance().startAnimation(
-            EVENT_WS2812_ENGARDE_PRETS_ALLEZ);
-        m_state = AR_PERIOD_END;
-      }
+      sendToFSM(EVENT_UI_INPUT | UI_INPUT_P_CARD);
+      m_state = AR_UW2F_RESUME_WAIT;
       m_stateEnteredAt = now;
     }
     break;

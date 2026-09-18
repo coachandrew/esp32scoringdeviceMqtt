@@ -1,6 +1,5 @@
 // Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #include "FencingStateMachine.h"
-#include "AutoRef.h"
 #include "FlashWriteGuard.h"
 #include "RTOSSettings.h"
 #include "TaskDiagnostics.h"
@@ -229,7 +228,6 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
   switch (event_data) {
 
   case UI_INPUT_START_TIMER:
-    AutoRef::getInstance().cancelForManualStart();
     if (m_Timerstate != MATCH_ENDED) {
       m_Timer.StartTimer();
       StateChanged(EVENT_TIMER_STATE | 0x00000001);
@@ -515,10 +513,6 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
     StateChanged(EVENT_TOGGLE_BUZZER);
     break;
 
-  case UI_INPUT_AUTOREF:
-    AutoRef::getInstance().enable();
-    break;
-
   case UI_INPUT_RESTORE_UW2F_TIMER:
 
     m_UW2FTimer.RestorePreviousState();
@@ -577,41 +571,36 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
   }
 }
 
-// FIE UW2F rules: red P-card on the first violation, black P-card on the
-// second, with no P-card at the protected tied scores.
-bool FencingStateMachine::CanAwardPCard() const {
-  if (m_ScoreLeft != m_ScoreRight)
-    return true;
-
-  const int tiedScore = m_ScoreLeft;
-  return tiedScore != 10 && tiedScore != 14 && tiedScore != 44;
-}
-
+// New Rule after FIE Congress 26/11/2022
 void FencingStateMachine::ProcessUW2F() {
-  if (!CanAwardPCard())
-    return;
 
-  if (m_PCardLeft >= 2 || m_PCardRight >= 2) {
-    m_PCardLeft = 4;
-    m_PCardRight = 4;
+  if (m_PCardLeft == 2) {
+    m_PCardRight += 2;
+    m_PCardLeft += 2;
     return;
   }
+  if (m_PCardLeft < 2) {
+    m_PCardLeft = 2;
+    incrementScoreAndCheckForMinuteBreak(false);
+    StateChanged(EVENT_SCORE_RIGHT | m_ScoreRight);
+  }
 
-  m_PCardLeft = 2;
-  m_PCardRight = 2;
-  incrementScoreAndCheckForMinuteBreak(true);
-  incrementScoreAndCheckForMinuteBreak(false);
-  StateChanged(EVENT_SCORE_LEFT | m_ScoreLeft);
-  StateChanged(EVENT_SCORE_RIGHT | m_ScoreRight);
+  if (m_PCardRight < 2) {
+    m_PCardRight = 2;
+    incrementScoreAndCheckForMinuteBreak(true);
+    StateChanged(EVENT_SCORE_LEFT | m_ScoreLeft);
+  }
 }
 
 void FencingStateMachine::ProcessUW2FUndo() {
-  if (m_PCardLeft == 0 && m_PCardRight == 0) {
+  if (m_PCardLeft == 0) { // in this case also m_PCardRight = 0 -> noting to do
     return;
   }
 
-  if (m_PCardLeft == 2 && m_PCardRight == 0) {
+  if (m_PCardLeft == 1) { // in this case also m_PCardRight = 1 -> just remove
+                          // the cards, no score change needed
     m_PCardLeft = 0;
+    m_PCardRight = 0;
     m_UW2FTimer.RestorePreviousState();
     m_UW2FSeconds = m_UW2FTimer.GetIntermediateTime();
     StateChanged(EVENT_UW2F_TIMER | (m_UW2FSeconds / 60) << 16 |
@@ -619,7 +608,8 @@ void FencingStateMachine::ProcessUW2FUndo() {
     return;
   }
 
-  if (m_PCardLeft == 2 && m_PCardRight == 2) {
+  if ((m_PCardLeft == 2) &&
+      (m_PCardRight == 2)) { // Undo the first red P-card and its score.
     m_PCardLeft = 0;
     m_PCardRight = 0;
     m_ScoreRight--;
@@ -632,7 +622,8 @@ void FencingStateMachine::ProcessUW2FUndo() {
                  (m_UW2FSeconds % 60) << 8);
     return;
   }
-  if (m_PCardLeft == 4 && m_PCardRight == 4) {
+  if ((m_PCardLeft == 4) &&
+      (m_PCardRight == 4)) { //-> show yellow cards and change the score
     m_PCardLeft = 2;
     m_PCardRight = 2;
 
@@ -748,10 +739,7 @@ void FencingStateMachine::SetNextTimerStateAndRoundAndNewTimeOnTimerZero() {
         m_Timerstate = ADDITIONAL_MINUTE;
         m_Timer.SetMinutes(ADDITIONAL_TIME_MINUTES);
         m_Timer.SetSeconds(ADDITIONAL_TIME_SECONDS);
-        // Keep the displayed and scoring round at the final legal round while
-        // the additional minute is played. 255 leaked to displays as 255/1
-        // and also inflated the team max-score calculation.
-        m_currentRound = m_nrOfRounds;
+        m_currentRound = 255;
         StateChanged(MakeTimerEvent());
         m_UW2FTimer.Reset();
         m_UW2FSeconds = 0;

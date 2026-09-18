@@ -182,9 +182,7 @@ html, body {
 }
 .atlas-pm-mini {
   display: none;
-  flex-direction: column;
   gap: 10px;
-  width: 42%;
 }
 @media (min-height: 700px) {
   .atlas-pm-mini { display: flex; }
@@ -194,7 +192,8 @@ html, body {
   color: #ffffff;
   border: none;
   border-radius: 6px;
-  width: 100%;
+  width: 80px;
+  width: clamp(44px, (min(100vw, 480px) - 44px) / 4, 80px);
   height: 80px;
   height: clamp(44px, (min(100vw, 480px) - 44px) / 4, 80px);
   font-size: 24px;

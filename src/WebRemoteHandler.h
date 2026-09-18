@@ -48,7 +48,6 @@ private:
   // Registers a POST route that does nothing but inject one UI_INPUT_*
   // event -- every button on the page is one of these.
   void registerUiRoute(const char *path, uint32_t eventtype);
-  void registerTimerAdjustRoute(const char *path, bool minutes, int delta);
   // Registers a GET route serving one flash-resident gzipped asset
   // (src/web_assets_generated.h's arrays -- .rodata, not heap, not
   // SPIFFS). request->beginResponse(code, type, const uint8_t*, len)

@@ -48,7 +48,6 @@ class AutoRef : public Observer<FencingStateMachine>,
 public:
   virtual ~AutoRef();
   void begin();
-  void enable();
   void update(FencingStateMachine *subject, uint32_t eventtype);
   void update(LongHitDetector *subject, uint32_t eventtype);
   void update(LongHitDetector *subject, const std::string &eventtype) {
@@ -60,8 +59,6 @@ public:
   };
   void setEnabled(bool enabled) { m_enabled = enabled; }
   bool isEnabled() const { return m_enabled; }
-  void startTimerAutomatically();
-  void cancelForManualStart();
 
 private:
   friend class SingletonMixin<AutoRef>;
@@ -84,11 +81,9 @@ private:
   bool isMatchOver();
   int getMaxScore();
   void sendToFSM(uint32_t cmd);
-  void enterAutoRefMode(uint32_t now);
 
   bool m_HasBegun = false;
   bool m_enabled = false;
-  bool m_automaticStartInProgress = false;
   QueueHandle_t m_queue = NULL;
   AutoRefState_t m_state = AR_ARMED;
   uint32_t m_stateEnteredAt = 0;

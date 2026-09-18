@@ -6,6 +6,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_log.h>
+#include <esp_wps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
@@ -181,6 +182,7 @@ void WifiSetupMode::Run() {
       html += "<p class='hint'>Rescanning can take several seconds -- "
               "please wait, don't tap again.</p>";
     }
+    html += "<a class='btn' href='/wps'>WPS push-button setup</a>";
     html += "</div></body></html>";
     return html;
   };
@@ -229,6 +231,11 @@ void WifiSetupMode::Run() {
     server.send(200, "text/plain",
                 "Connecting -- device will restart shortly regardless of outcome.");
     delay(300); // let the response above flush before WiFi.begin() disrupts the AP
+    // Keep the setup AP alive while testing the router. The ESP32 has one
+    // radio, so this must be APSTA rather than switching away from the
+    // configuration network before the credentials are known to work.
+    WiFi.mode(WIFI_MODE_APSTA);
+    WiFi.softAP(apSsid.c_str(), apPassword.c_str());
     // Still non-persistent here (Run() set that up) -- this attempt, and
     // any earlier one this session, cannot touch flash no matter how it
     // ends.
@@ -238,16 +245,46 @@ void WifiSetupMode::Run() {
       delay(200);
     bool connected = WiFi.status() == WL_CONNECTED;
     ESP_LOGI(TAG, "Connect to '%s': %s", ssid.c_str(), connected ? "OK" : "FAILED");
-    if (connected) {
-      // Only now commit the new credentials to flash, and only because
-      // they're verified working -- re-issuing begin() with persistent
-      // back on writes the config through; already-associated with this
-      // AP, so this is just a flash write; no interruption before restart
-      // below.
-      WiFi.persistent(true);
-      WiFi.begin(ssid.c_str(), pass.c_str());
-      delay(100);
+    // Save the submitted values even if this immediate test fails. Normal
+    // boot will retry them; otherwise a transient RF/password failure makes
+    // the form appear to work while silently losing the configuration.
+    Preferences networkPrefs;
+    networkPrefs.begin("credentials", false);
+    networkPrefs.putBool("TryGlobalWiFi", true);
+    networkPrefs.end();
+    WiFi.persistent(true);
+    WiFi.begin(ssid.c_str(), pass.c_str());
+    delay(100);
+    ClearFlagAndRestart();
+  });
+
+  server.on("/wps", HTTP_GET, [&]() {
+    server.send(200, "text/html; charset=utf-8",
+                "<html><body><h2>WPS WiFi Setup</h2>"
+                "<p>Press the router WPS button, then press Start below.</p>"
+                "<form method='POST' action='/wps'><button>Start WPS Push Button</button></form>"
+                "<p>After WPS succeeds, open /wifi/exit and reboot normal operation.</p>"
+                "</body></html>");
+  });
+
+  server.on("/wps", HTTP_POST, [&]() {
+    WiFi.mode(WIFI_MODE_APSTA);
+    esp_wps_config_t config = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
+    esp_err_t enableResult = esp_wifi_wps_enable(&config);
+    esp_err_t startResult = enableResult == ESP_OK ? esp_wifi_wps_start(0) : enableResult;
+    if (startResult != ESP_OK) {
+      esp_wifi_wps_disable();
+      server.send(500, "text/plain", "WPS could not start");
+      return;
     }
+    server.send(200, "text/plain",
+                "WPS started. Press the router WPS button now, then open /wifi/exit.");
+  });
+
+  server.on("/wifi/exit", HTTP_GET, [&]() {
+    server.send(200, "text/plain",
+                "Leaving WiFi setup mode and restarting normal operation.");
+    delay(300);
     ClearFlagAndRestart();
   });
 

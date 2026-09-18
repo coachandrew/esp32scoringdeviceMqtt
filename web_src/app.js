@@ -51,7 +51,7 @@
     // message on top of the normal fire-and-forget ui() POST) -- every
     // existing caller omits it, so this is purely additive.
     function bindLongPress(el, opts) {
-      const LONG_PRESS_MS = opts.longPressMs || 500;
+      const LONG_PRESS_MS = 500;
       let timer = null;
       let firedLong = false;
 
@@ -130,30 +130,6 @@
       { tap: 'p_card', long: 'p_card_undo', longFeedbackMs: 200 });
     document.getElementById('btnPrio').addEventListener('click', function () { ui('prio'); });
     document.getElementById('btnRestoreUw2f').addEventListener('click', function () { ui('restore_uw2f_timer'); });
-    document.getElementById('btnTimerMinuteDown').addEventListener('click', function () { ui('timer_minute_down'); });
-    document.getElementById('btnTimerMinuteUp').addEventListener('click', function () { ui('timer_minute_up'); });
-    document.getElementById('btnTimerSecondDown').addEventListener('click', function () { ui('timer_second_down'); });
-    document.getElementById('btnTimerSecondUp').addEventListener('click', function () { ui('timer_second_up'); });
-    document.getElementById('btnTimerMinuteDownPenalty').addEventListener('click', function () { ui('timer_minute_down'); });
-    document.getElementById('btnTimerMinuteUpPenalty').addEventListener('click', function () { ui('timer_minute_up'); });
-    document.getElementById('btnTimerSecondDownPenalty').addEventListener('click', function () { ui('timer_second_down'); });
-    document.getElementById('btnTimerSecondUpPenalty').addEventListener('click', function () { ui('timer_second_up'); });
-
-    const timerAdjustMain = document.getElementById('timerAdjustMain');
-    bindLongPress(document.getElementById('clockText'), {
-      longPressMs: 1000,
-      onLongFire: function () {
-        timerAdjustMain.style.display = timerAdjustMain.style.display === 'none' ? '' : 'none';
-      }
-    });
-    document.getElementById('btnTimerMinuteDownMain').addEventListener('click', function () { ui('timer_minute_down'); });
-    document.getElementById('btnTimerMinuteUpMain').addEventListener('click', function () { ui('timer_minute_up'); });
-    document.getElementById('btnTimerSecondDownMain').addEventListener('click', function () { ui('timer_second_down'); });
-    document.getElementById('btnTimerSecondUpMain').addEventListener('click', function () { ui('timer_second_up'); });
-    bindLongPress(document.getElementById('btnAutoRef'),
-      { long: 'autoref', longPressMs: 1500, longFeedbackMs: 200 });
-    bindLongPress(document.getElementById('btnAutoRefMain'),
-      { long: 'autoref', longPressMs: 1500, longFeedbackMs: 200 });
 
     // ── Rotate-to-portrait nudge ──────────────────────────────────────────
     // Non-blocking toast, not a full-screen gate -- see index.html's
@@ -504,7 +480,7 @@
     // Favero_OPP2 settled on (see its CLAUDE.md: an earlier 1-2/3-4/5
     // spacing made every other press invisible).
     function pCardBuckets(pCard) {
-      return { yellow: pCard >= 1, red: pCard >= 2, black: pCard >= 3 };
+      return { yellow: false, red: pCard >= 1, black: pCard >= 3 };
     }
     // Mirrors Opp2Handler.cpp's EVENT_ROUND derivation (phase_type/match_type
     // from m_nrOfRounds) rather than re-deriving from a round count of our
@@ -521,20 +497,6 @@
     // connection is actually down -- flashing "Connection lost" on every
     // one-off glitch (reported 2026-08-17, ~500ms poll cadence means even
     // a sub-second hiccup was enough) is alarming and usually wrong.
-    let displayClockMs = 0;
-    let displayClockAt = performance.now();
-    let displayClockRunning = false;
-    let displayClockInitialized = false;
-
-    function renderClock() {
-      const shownMs = displayClockRunning
-        ? Math.max(0, displayClockMs - performance.now() + displayClockAt)
-        : displayClockMs;
-      const mins = Math.floor(shownMs / 60000);
-      const secs = Math.floor((shownMs % 60000) / 1000);
-      document.getElementById('clockText').textContent = mins + ':' + String(secs).padStart(2, '0');
-    }
-
     // Require a few consecutive failures before surfacing it; any success
     // resets the counter and clears the message immediately.
     let consecutiveFailures = 0;
@@ -548,21 +510,9 @@
         document.getElementById('btnScoreLeft').textContent = s.left.score;
         document.getElementById('btnScoreRight').textContent = s.right.score;
         document.getElementById('pisteLabel').textContent = s.piste_label;
-        const serverMs = Number(s.clock.time_ms) || 0;
-        const now = performance.now();
-        const projectedMs = displayClockRunning
-          ? Math.max(0, displayClockMs - now + displayClockAt)
-          : displayClockMs;
-        const running = !!s.clock.running;
-        const stateChanged = running !== displayClockRunning;
-        const correction = Math.abs(serverMs - projectedMs) > 1500;
-        if (!displayClockInitialized || stateChanged || correction) {
-          displayClockMs = serverMs;
-          displayClockAt = now;
-        }
-        displayClockRunning = running;
-        displayClockInitialized = true;
-        renderClock();
+        const mins = Math.floor(s.clock.time_ms / 60000);
+        const secs = Math.floor((s.clock.time_ms % 60000) / 1000);
+        document.getElementById('clockText').textContent = mins + ':' + String(secs).padStart(2, '0');
         document.getElementById('roundText').textContent = s.round;
 
         document.getElementById('matchState').textContent = APPARATUS_STATE[s.apparatus_state] || '?';
@@ -600,6 +550,7 @@
         // Yellow additionally stays disabled once a side already has a red
         // card, same guard as the FSM itself (UI_INPUT_YELLOW_CARD_LEFT/
         // RIGHT no-ops when m_RedCardLeft/Right != 0).
+        const running = !!s.clock.running;
         document.getElementById('btnYellowLeft').disabled = running || s.left.red_cards > 0;
         document.getElementById('btnYellowRight').disabled = running || s.right.red_cards > 0;
         ['btnScoreLeft', 'btnScoreRight', 'btnNextPeriod', 'btnReset',
@@ -647,8 +598,7 @@
       const started = performance.now();
       poll().finally(function () {
         const elapsed = performance.now() - started;
-        setTimeout(scheduleNextPoll, Math.max(0, 1000 - elapsed));
+        setTimeout(scheduleNextPoll, Math.max(0, 500 - elapsed));
       });
     }
     scheduleNextPoll();
-    setInterval(renderClock, 100);

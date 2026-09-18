@@ -12,6 +12,7 @@
 #include <WiFiAP.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <esp_wps.h>
 #include <nvs_flash.h>
 // Below is for OTA updates using a webserver
 #include <AsyncTCP.h>
@@ -106,8 +107,36 @@ AsyncWebServer &NetWork::GetServer() { return server; }
 // directly.
 void startCalibrationWebServer() {
   server.reset();
+  // Minimal landing page. In repeater mode WebRemoteHandler::begin() never
+  // runs (main.cpp), so /remote, /app.js and /style.css are unregistered and
+  // /settings -- still registered by AppSettings::begin() -- has no link
+  // pointing at it. Without this, a device stuck in repeater mode could only
+  // be switched back by knowing to type /settings by hand. This page always
+  // links /settings; the remote link is shown only when it actually exists.
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-    request->send(200, "text/plain", "Hi! I am ESP32.");
+    Preferences p;
+    p.begin("scoringdevice", true);
+    bool isRepeater = p.getBool("RepeaterMode", false);
+    p.end();
+    String html =
+        "<!DOCTYPE html><html><head><title>ESP32 Scoring Device</title>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<style>body{margin:0;padding:24px;background:#0d0d0d;color:#fff;"
+        "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,"
+        "sans-serif;text-align:center}h2{font-weight:600}"
+        "a.btn{display:block;width:80%;max-width:400px;margin:12px auto;"
+        "padding:14px;background:#17375E;color:#fff;border-radius:12px;"
+        "text-decoration:none;font-size:16px}</style></head><body>"
+        "<h2>ESP32 Scoring Device</h2>";
+    if (isRepeater)
+      html += "<p style='color:#ccc'>Repeater mode</p>";
+    html += "<a class='btn' href='/settings'>Device Settings</a>";
+    if (!isRepeater)
+      html += "<a class='btn' href='/remote'>Remote Control</a>";
+    html += "<a class='btn' href='/calibration'>ADC Calibration</a>";
+    html += "<a class='btn' href='/provision'>Provisioning</a>";
+    html += "</body></html>";
+    request->send(200, "text/html; charset=utf-8", html);
   });
   server.on("/calibration", HTTP_GET, [](AsyncWebServerRequest *request) {
     String html = getCalibrationHtml();
@@ -131,6 +160,26 @@ void startCalibrationWebServer() {
     // that resubmission is exactly what corrupted a real device's in-flight
     // request state before this fix.
     request->redirect(started ? "/provision?sent=1" : "/provision?sent=0");
+  });
+  server.on("/wps", HTTP_GET, [](AsyncWebServerRequest *request) {
+    request->send(200, "text/html; charset=utf-8",
+                  "<html><body><h2>WPS WiFi Setup</h2>"
+                  "<p>Press the router WPS button, then press Start below.</p>"
+                  "<form method='POST' action='/wps'><button>Start WPS Push Button</button></form>"
+                  "<p>After WPS succeeds, reboot the FSM once.</p></body></html>");
+  });
+  server.on("/wps", HTTP_POST, [](AsyncWebServerRequest *request) {
+    WiFi.mode(WIFI_MODE_APSTA);
+    esp_wps_config_t config = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
+    esp_err_t enableResult = esp_wifi_wps_enable(&config);
+    esp_err_t startResult = enableResult == ESP_OK ? esp_wifi_wps_start(0) : enableResult;
+    if (startResult != ESP_OK) {
+      esp_wifi_wps_disable();
+      request->send(500, "text/plain", "WPS could not start");
+      return;
+    }
+    request->send(200, "text/plain",
+                  "WPS started. Press the router WPS button now, wait for success, then reboot the FSM.");
   });
   server.begin();
 }

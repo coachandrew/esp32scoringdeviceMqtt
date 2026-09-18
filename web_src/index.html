@@ -85,16 +85,6 @@
         </div>
         <div class="atlas-center">
           <div id="clockText" class="atlas-timer">-:--</div>
-            <div id="timerAdjustMain" class="atlas-timer-adjust-main" style="display:none">
-              <div class="atlas-secondary-row">
-                <button id="btnTimerMinuteDownMain" class="atlas-btn">-1 min</button>
-                <button id="btnTimerMinuteUpMain" class="atlas-btn">+1 min</button>
-              </div>
-              <div class="atlas-secondary-row">
-                <button id="btnTimerSecondDownMain" class="atlas-btn">-1 sec</button>
-                <button id="btnTimerSecondUpMain" class="atlas-btn">+1 sec</button>
-              </div>
-            </div>
           <div class="atlas-round">Round <span id="roundText">--</span></div>
         </div>
         <div class="atlas-score-col atlas-score-col-right">
@@ -125,8 +115,6 @@
         Start/Stop
         <span id="pisteLabel" class="atlas-btn-hero-sub">--</span>
       </button>
-      <a class="atlas-btn atlas-wide" href="/remote-iphone">IPHONE</a>
-      <button class="atlas-btn atlas-btn-auto" id="btnAutoRefMain">AutoRef</button>
 
       <div class="atlas-secondary-row">
         <button class="atlas-btn" id="btnNextPeriod">Next Period</button>
@@ -182,16 +170,6 @@
         <span class="atlas-status-sq atlas-status-sq-yellow" id="pcardStatusRightYellow">P</span>
       </div>
       <button id="btnUW2F" class="atlas-btn atlas-btn-auto">UW2F</button>
-      <button id="btnAutoRef" class="atlas-btn atlas-btn-auto">AutoRef</button>
-
-      <div class="atlas-secondary-row atlas-gap-top">
-        <button id="btnTimerMinuteDownPenalty" class="atlas-btn">-1 min</button>
-        <button id="btnTimerMinuteUpPenalty" class="atlas-btn">+1 min</button>
-      </div>
-      <div class="atlas-secondary-row">
-        <button id="btnTimerSecondDownPenalty" class="atlas-btn">-1 sec</button>
-        <button id="btnTimerSecondUpPenalty" class="atlas-btn">+1 sec</button>
-      </div>
 
       <!-- UI_INPUT_PRIO also has no side parameter (same file) -- it's a
            draw/toggle, not a per-side button. -->
@@ -288,17 +266,6 @@
            in before btnCycleRound. No live level to show here (unlike
            Weapon/Format, nothing in /api/state reports it), so no span. -->
       <button id="btnCycleBrightness" class="atlas-btn atlas-wide">Brightness (tap to cycle)</button>
-      <div class="atlas-timer-adjust">
-        <span class="atlas-timer-adjust-label">Adjust timer</span>
-        <div class="atlas-secondary-row">
-          <button id="btnTimerMinuteDown" class="atlas-btn">-1 min</button>
-          <button id="btnTimerMinuteUp" class="atlas-btn">+1 min</button>
-        </div>
-        <div class="atlas-secondary-row">
-          <button id="btnTimerSecondDown" class="atlas-btn">-1 sec</button>
-          <button id="btnTimerSecondUp" class="atlas-btn">+1 sec</button>
-        </div>
-      </div>
       <button class="atlas-btn atlas-wide" id="btnMenuWifi">WiFi</button>
       <button class="atlas-btn atlas-wide" id="btnMenuSettings">Settings</button>
       <button class="atlas-btn atlas-wide" id="btnMenuOta">OTA Update</button>
