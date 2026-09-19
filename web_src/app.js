@@ -128,6 +128,18 @@
       { tap: 'black_card_right', long: 'black_card_right_decr', longFeedbackMs: 200 });
     bindLongPress(document.getElementById('btnUW2F'),
       { tap: 'p_card', long: 'p_card_undo', longFeedbackMs: 200 });
+    function enableAutoRefFromButton(statusId) {
+      ui('autoref', 200);
+      const status = document.getElementById(statusId);
+      status.textContent = 'AutoRef enabled';
+      setTimeout(function () { status.textContent = ''; }, 1500);
+    }
+    document.getElementById('btnAutoRef').addEventListener('click', function () {
+      enableAutoRefFromButton('statusLinePenalties');
+    });
+    document.getElementById('btnAutoRefMain').addEventListener('click', function () {
+      enableAutoRefFromButton('statusLineMain');
+    });
     document.getElementById('btnPrio').addEventListener('click', function () { ui('prio'); });
     document.getElementById('btnRestoreUw2f').addEventListener('click', function () { ui('restore_uw2f_timer'); });
 

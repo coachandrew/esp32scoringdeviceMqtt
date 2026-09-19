@@ -131,6 +131,8 @@ void WebRemoteHandler::registerUiRoute(const char *path, uint32_t eventtype) {
         // route is just another local input source feeding the same,
         // already-hardened path.
         UDPIOHandler::getInstance().InputChanged(EVENT_UI_INPUT | eventtype);
+        Serial.printf("[WEB] UI route event=0x%08lx\n",
+                static_cast<unsigned long>(eventtype));
         request->send(200, "text/plain", "OK");
       }));
 }
@@ -276,6 +278,7 @@ void WebRemoteHandler::begin() {
   registerUiRoute("/ui/black_card_right_decr", UI_INPUT_BLACK_CARD_RIGHT_DECR);
   registerUiRoute("/ui/p_card", UI_INPUT_P_CARD);
   registerUiRoute("/ui/p_card_undo", UI_INPUT_P_CARD_UNDO);
+  registerUiRoute("/ui/autoref", UI_INPUT_AUTOREF);
   registerUiRoute("/ui/prio", UI_INPUT_PRIO);
   registerUiRoute("/ui/restore_uw2f_timer", UI_INPUT_RESTORE_UW2F_TIMER);
 

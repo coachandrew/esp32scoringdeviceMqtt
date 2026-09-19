@@ -127,6 +127,20 @@ void AutoRef::update(FencingStateMachine *subject, uint32_t eventtype) {
   xQueueSend(m_queue, &eventtype, 0);
 }
 
+void AutoRef::activate() {
+  if (m_enabled)
+    return;
+
+  auto &strip = WS2812B_LedStrip::getInstance();
+  strip.ClearAll();
+  strip.startAnimation(EVENT_WS2812_AUTOREF_MODE);
+  setEnabled(true);
+  m_state = AR_AWARDING;
+  m_stateEnteredAt = xTaskGetTickCount() * portTICK_PERIOD_MS;
+  m_prevLights = 0;
+  m_peakLights = 0;
+}
+
 void AutoRef::processLights(uint32_t lights, uint32_t now) {
   switch (m_state) {
   case AR_ARMED:
@@ -279,14 +293,7 @@ void AutoRef::handleLongPress(uint32_t lhdEvent, uint32_t now) {
   }
   if (!m_enabled) {
     // Double long press while disabled: enter AutoRef mode.
-    auto &strip = WS2812B_LedStrip::getInstance();
-    strip.ClearAll();
-    strip.startAnimation(EVENT_WS2812_AUTOREF_MODE);
-    setEnabled(true);
-    m_state = AR_AWARDING;
-    m_stateEnteredAt = now;
-    m_prevLights = 0;
-    m_peakLights = 0;
+    activate();
     return;
   }
 

@@ -13,9 +13,9 @@
 
 // Timing constants (ms)
 #define AUTOREF_CONFIRMATION_TIMEOUT_MS 15000
-#define AUTOREF_POST_AWARD_DELAY_MS 5000
+#define AUTOREF_POST_AWARD_DELAY_MS 3000
 #define AUTOREF_POST_OFFTARGET_DELAY_MS 1000
-#define AUTOREF_EGPA_DURATION_MS 4000
+#define AUTOREF_EGPA_DURATION_MS 2000
 #define AUTOREF_PERIOD_END_DELAY_MS                                            \
   6000 // warning + EGPA before starting next period
 #define AUTOREF_UW2F_PCARD_DELAY_MS 2000  // delay before issuing P-card
@@ -57,6 +57,7 @@ public:
   void update(DoubleHitDetector *subject, const std::string &eventtype) {
     return;
   };
+  void activate();
   void setEnabled(bool enabled) { m_enabled = enabled; }
   bool isEnabled() const { return m_enabled; }
 

@@ -1,5 +1,6 @@
 // Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #include "FencingStateMachine.h"
+#include "AutoRef.h"
 #include "FlashWriteGuard.h"
 #include "RTOSSettings.h"
 #include "TaskDiagnostics.h"
@@ -178,6 +179,9 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
   uint32_t maineventtype = eventtype & MAIN_TYPE_MASK;
   uint32_t card_event;
   m_IsConnectedToRemote = true;
+  Serial.printf("[FSM] UI event=0x%08lx state=%d running=%d\n",
+                static_cast<unsigned long>(eventtype), static_cast<int>(m_UI_State),
+                m_Timer.IsRunning() ? 1 : 0);
   if (EVENT_UI_INPUT_SPECIAL_SETTINGS == maineventtype)
     ProcessSpecialSetting(eventtype);
   if (m_UI_State == LOCKED) {
@@ -478,6 +482,10 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
     ProcessUW2FUndo();
     StateChanged(EVENT_P_CARD | m_PCardLeft | m_PCardRight << 8);
 
+    break;
+
+  case UI_INPUT_AUTOREF:
+    AutoRef::getInstance().activate();
     break;
 
   case UI_INPUT_BLACK_PCARD_LEFT:
