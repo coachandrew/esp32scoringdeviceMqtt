@@ -453,8 +453,10 @@ void AutoRef::checkTimeouts(uint32_t now) {
   case AR_EGPA:
     if (now - m_stateEnteredAt >= AUTOREF_EGPA_DURATION_MS) {
       weapon_t w = FencingStateMachine::getInstance().GetMachineWeapon();
-      if (w != SABRE)
+      if (w != SABRE) {
+        FencingStateMachine::getInstance().StateChanged(EVENT_MATRIX_ALLEZ);
         sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
+      }
       m_state = AR_ARMED;
       m_prevLights = 0;
       m_peakLights = 0;
@@ -462,6 +464,7 @@ void AutoRef::checkTimeouts(uint32_t now) {
     break;
   case AR_PERIOD_END:
     if (now - m_stateEnteredAt >= AUTOREF_PERIOD_END_DELAY_MS) {
+      FencingStateMachine::getInstance().StateChanged(EVENT_MATRIX_ALLEZ);
       sendToFSM(EVENT_UI_INPUT | UI_INPUT_START_TIMER);
       m_state = AR_ARMED;
       m_prevLights = 0;
