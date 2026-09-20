@@ -485,7 +485,7 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
     break;
 
   case UI_INPUT_AUTOREF:
-    AutoRef::getInstance().activate();
+    AutoRef::getInstance().activate(true);
     break;
 
   case UI_INPUT_BLACK_PCARD_LEFT:

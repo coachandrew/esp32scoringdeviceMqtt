@@ -81,6 +81,14 @@ void AutoRef::update(DoubleHitDetector *subject, uint32_t eventtype) {
 
 void AutoRef::update(FencingStateMachine *subject, uint32_t eventtype) {
   uint32_t mainType = eventtype & MAIN_TYPE_MASK;
+  if (mainType == EVENT_TIMER_STATE) {
+    if (m_enabled && (eventtype & DATA_24BIT_MASK)) {
+      m_state = AR_ARMED;
+      m_prevLights = 0;
+      m_peakLights = 0;
+    }
+    return;
+  }
   if (mainType == EVENT_TIMER) {
     if ((eventtype & DATA_24BIT_MASK) == 0) {
       // Snapshot pre-transition context synchronously (FSM state not yet
@@ -127,8 +135,8 @@ void AutoRef::update(FencingStateMachine *subject, uint32_t eventtype) {
   xQueueSend(m_queue, &eventtype, 0);
 }
 
-void AutoRef::activate() {
-  if (m_enabled)
+void AutoRef::activate(bool restart) {
+  if (m_enabled && !restart)
     return;
 
   auto &strip = WS2812B_LedStrip::getInstance();

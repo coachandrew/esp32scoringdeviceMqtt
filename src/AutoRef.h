@@ -57,7 +57,7 @@ public:
   void update(DoubleHitDetector *subject, const std::string &eventtype) {
     return;
   };
-  void activate();
+  void activate(bool restart = false);
   void setEnabled(bool enabled) { m_enabled = enabled; }
   bool isEnabled() const { return m_enabled; }
 
