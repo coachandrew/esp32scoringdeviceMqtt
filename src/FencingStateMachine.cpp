@@ -1,6 +1,7 @@
 // Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #include "FencingStateMachine.h"
 #include "AutoRef.h"
+#include "OvertimeOutcome.h"
 #include "FlashWriteGuard.h"
 #include "RTOSSettings.h"
 #include "TaskDiagnostics.h"
@@ -103,6 +104,40 @@ void FencingStateMachine::update(MultiWeaponSensor *subject,
     SetMachineWeapon(subject->GetActualWeapon());
 }
 
+void FencingStateMachine::SetStudentCounterMode(bool enabled) {
+  m_StudentCounterMode = enabled;
+  if (m_TheSensor)
+    m_TheSensor->SetStudentCounterMode(enabled);
+  if (enabled)
+    AutoRef::getInstance().setEnabled(false);
+  m_StudentHitsLeft = 0;
+  m_StudentHitsRight = 0;
+  m_StudentHitLights = m_Lights & (MASK_RED | MASK_GREEN);
+  PublishStudentCounterState();
+}
+
+void FencingStateMachine::FinalizeOvertimeResult() {
+  if (m_StudentCounterMode || m_Timer.IsRunning() || m_currentRound != 255 ||
+      (m_Timerstate != ADDITIONAL_MINUTE && m_Timerstate != MATCH_ENDED))
+    return;
+  if (m_Timerstate == ADDITIONAL_MINUTE && m_ScoreLeft == m_ScoreRight)
+    return;
+  m_OvertimeResult = resolveOvertimeWinner(m_ScoreLeft, m_ScoreRight, m_Priority);
+  StateChanged(EVENT_OVERTIME_RESULT | m_OvertimeResult);
+}
+
+void FencingStateMachine::PublishStudentCounterState() {
+  uint32_t event = EVENT_MATRIX_STUDENT_COUNTER;
+  if (m_StudentCounterMode)
+    event |= MATRIX_STUDENT_COUNTER_MODE_MASK;
+  event |= static_cast<uint32_t>(m_StudentHitsLeft) &
+           MATRIX_STUDENT_COUNTER_SIDE_MASK;
+  event |= (static_cast<uint32_t>(m_StudentHitsRight) &
+            MATRIX_STUDENT_COUNTER_SIDE_MASK)
+           << 10;
+  RepeaterSender::getInstance().SendMatrixEvent(event);
+}
+
 void FencingStateMachine::update(CyranoHandler *subject,
                                  const std::string &eventtype) {
 
@@ -126,6 +161,7 @@ void FencingStateMachine::ProcessSpecialSetting(uint32_t eventtype) {
 void FencingStateMachine::TransmitFullStateToDisplay(
     RepeaterSender *TheRepeater) {
 
+  TheRepeater->update(this, EVENT_OVERTIME_RESULT | m_OvertimeResult);
   // StateChanged(EVENT_LIGHTS | m_Lights);   // Wrong, this will cause
   // everything to transmit
   TheRepeater->update(this, EVENT_LIGHTS | m_Lights);
@@ -485,7 +521,8 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
     break;
 
   case UI_INPUT_AUTOREF:
-    AutoRef::getInstance().activate(true);
+    if (!m_StudentCounterMode)
+      AutoRef::getInstance().activate(true);
     break;
 
   case UI_INPUT_BLACK_PCARD_LEFT:
@@ -536,6 +573,15 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
 
   case UI_INPUT_CYCLE_WEAPON:
 
+    if (m_StudentCounterMode) {
+      SetStudentCounterMode(false);
+      m_MachineWeapon = UNKNOWN;
+      StateChanged(EVENT_WEAPON | WEAPON_MASK_UNKNOWN);
+      m_TheSensor->SetActualWeapon(EPEE);
+      m_TheSensor->Setweapon_detection_mode(AUTO);
+      break;
+    }
+
     switch (m_MachineWeapon) {
     case SABRE:
       m_MachineWeapon = FOIL;
@@ -553,11 +599,7 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
       break;
 
     case EPEE:
-      m_MachineWeapon = UNKNOWN;
-      StateChanged(EVENT_WEAPON | WEAPON_MASK_UNKNOWN);
-      m_TheSensor->SetActualWeapon(EPEE);
-      m_TheSensor->Setweapon_detection_mode(AUTO);
-
+      SetStudentCounterMode(true);
       break;
 
     case UNKNOWN:
@@ -676,6 +718,13 @@ void FencingStateMachine::ClearAllCards(bool bIncludePCards) {
   StateChanged(EVENT_BLACK_CARD_LEFT);
 }
 void FencingStateMachine::ResetAll() {
+  m_OvertimeResult = OVERTIME_RESULT_CLEAR;
+  StateChanged(EVENT_OVERTIME_RESULT | m_OvertimeResult);
+  m_StudentHitsLeft = 0;
+  m_StudentHitsRight = 0;
+  m_StudentHitLights = 0;
+  if (m_StudentCounterMode)
+    PublishStudentCounterState();
   m_Timer.StopTimer();
   m_UW2FTimer.Stop();
   m_UW2FTimer.Reset();
@@ -807,6 +856,7 @@ void FencingStateMachine::DoStateMachineTick() {
       }
       m_LastLightEventTime = millis();
       if (m_Timer.ReachedZero()) {
+        const bool overtimeExpired = m_Timerstate == ADDITIONAL_MINUTE;
         if (m_TheSensor) {
           if (ShouldBlockHitsOnTimerZero()) {
             m_TheSensor->BlockAllNewHits();
@@ -821,6 +871,10 @@ void FencingStateMachine::DoStateMachineTick() {
         StateChanged(MakeTimerEvent());
         SetNextTimerStateAndRoundAndNewTimeOnTimerZero();
         StateChanged(EVENT_ROUND | m_currentRound | m_nrOfRounds << 8);
+        if (overtimeExpired && !m_StudentCounterMode) {
+          m_OvertimeResult = resolveOvertimeWinner(m_ScoreLeft, m_ScoreRight, m_Priority);
+          StateChanged(EVENT_OVERTIME_RESULT | m_OvertimeResult);
+        }
       }
 
       StateChanged(MakeTimerEvent());
@@ -863,6 +917,24 @@ void FencingStateMachine::DoStateMachineTick() {
           StateChanged(EVENT_TIMER_STATE);
         }
       }
+    }
+    if (m_StudentCounterMode) {
+      uint32_t hitLights = m_Lights & (MASK_RED | MASK_GREEN);
+      uint32_t newHitLights = hitLights & ~m_StudentHitLights;
+      bool counterChanged = false;
+      if ((newHitLights & MASK_RED) && m_StudentHitsLeft < 1023) {
+        ++m_StudentHitsLeft;
+        counterChanged = true;
+      }
+      if ((newHitLights & MASK_GREEN) && m_StudentHitsRight < 1023) {
+        ++m_StudentHitsRight;
+        counterChanged = true;
+      }
+      m_StudentHitLights = hitLights;
+      if (counterChanged)
+        PublishStudentCounterState();
+    } else {
+      m_StudentHitLights = m_Lights & (MASK_RED | MASK_GREEN);
     }
     StateChanged(EVENT_LIGHTS | m_Lights);
 
@@ -1105,6 +1177,8 @@ uint32_t FencingStateMachine::get_max_score() {
 
 bool FencingStateMachine::incrementScoreAndCheckForMinuteBreak(
     bool bLeftFencer) {
+  if (m_StudentCounterMode)
+    return false;
   // I should check what the current max score is
   if (bLeftFencer) {
     if (m_ScoreLeft < get_max_score())

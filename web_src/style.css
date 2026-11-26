@@ -396,6 +396,28 @@ html, body {
   margin-top: 8px;
 }
 
+.network-status {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 12px;
+  margin: 4px 0 8px;
+  color: #aaa;
+  font-size: 11px;
+}
+.network-status-item::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: #d29922;
+  vertical-align: 1px;
+}
+.network-status-item.connected::before { background: #3fb950; }
+.network-status-item.disconnected::before { background: #f85149; }
+
 /* Settings page (AppSettings.cpp) -- the one place on the remote with
    plain form inputs (text/checkbox), nothing else needed this before.
    Kept in the same dark/atlas- visual language as everything else. */

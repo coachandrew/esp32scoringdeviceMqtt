@@ -157,6 +157,7 @@ void MultiWeaponSensor::begin() {
       mypreferences.putInt("LIGHTS_MS", LIGHTS_DURATION_MS);
       LightsDuration = LIGHTS_DURATION_MS;
     }
+    m_ConfiguredLightsDuration = LightsDuration;
     ForceThresholdCalibration = mypreferences.getBool("ForceCal", false);
     uint8_t storedweapon = mypreferences.getUChar("START_WEAPON", 99);
     if (99 == storedweapon) {
@@ -321,6 +322,8 @@ bool MultiWeaponSensor::OKtoReset() {
 
     // BUZZPIN = false;
     Buzz = false;
+    if (m_StudentCounterMode)
+      return true;
     /* here comes the extra time if you want to wait longer than 2 sec */
     TimeToReset = millis() + 500;
   }

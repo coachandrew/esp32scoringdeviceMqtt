@@ -41,7 +41,16 @@ public:
   void update(CyranoHandler *subject, uint32_t eventtype);
   void update(CyranoHandler *subject, const std::string &eventtype);
   void TransmitFullStateToDisplay(class RepeaterSender *TheRepeater);
-  void StateChanged(uint32_t eventtype) { notify(eventtype); }
+  void StateChanged(uint32_t eventtype) {
+    uint32_t mainType = eventtype & MAIN_TYPE_MASK;
+    if (m_StudentCounterMode &&
+        (mainType == EVENT_SCORE_LEFT || mainType == EVENT_SCORE_RIGHT))
+      return;
+    notify(eventtype);
+  }
+  void SetStudentCounterMode(bool enabled);
+  bool IsStudentCounterMode() const { return m_StudentCounterMode; }
+  void FinalizeOvertimeResult();
   void ProcessDisplayMessage(const EFP1Message &input);
   void PeriodicallyBroadcastFullState(class RepeaterSender *TheRepeater,
                                       long Period = 7919);
@@ -241,6 +250,11 @@ private:
   bool m_WeaponChanged = true; //!< Member variable "m_StateChanged"
   uint32_t m_Lights = 0;
   bool m_LightsChanged = true; //!< Member variable "m_LightsChanged"
+  bool m_StudentCounterMode = false;
+  uint16_t m_StudentHitsLeft = 0;
+  uint16_t m_StudentHitsRight = 0;
+  uint32_t m_StudentHitLights = 0;
+  uint32_t m_OvertimeResult = OVERTIME_RESULT_CLEAR;
   TimerState_t m_Timerstate;   //!< Member variable "m_Timerstate"
   uint32_t m_timeToRearm = 0;
 
@@ -265,6 +279,7 @@ private:
   bool m_GoToSleep = false;
   bool m_HasBegun = false;
   UI_State_t m_UI_State = UNLOCKED;
+  void PublishStudentCounterState();
 };
 
 #endif // FENCINGSTATEMACHINE_H

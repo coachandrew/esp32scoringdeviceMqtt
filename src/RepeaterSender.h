@@ -19,6 +19,8 @@ class RepeaterSender : public Observer<FencingStateMachine>, public SingletonMix
         void BroadcastHeartBeat();
         void RepeatLastMessage();
         void begin();
+        void SendMatrixEvent(uint32_t eventtype);
+        void SendMatrixNames(const char *left, const char *right, uint8_t present);
 
     protected:
 

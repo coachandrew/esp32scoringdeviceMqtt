@@ -136,6 +136,8 @@ void AutoRef::update(FencingStateMachine *subject, uint32_t eventtype) {
 }
 
 void AutoRef::activate(bool restart) {
+  if (FencingStateMachine::getInstance().IsStudentCounterMode())
+    return;
   if (m_enabled && !restart)
     return;
 

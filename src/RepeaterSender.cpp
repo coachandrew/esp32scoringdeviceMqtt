@@ -1,5 +1,7 @@
 //Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #include "RepeaterSender.h"
+#include "Opp2Handler.h"
+#include "TaskDiagnostics.h"
 #include "network.h"
 #include <iostream>
 #include <Preferences.h>
@@ -12,6 +14,20 @@
 static const char* REPEATER_SND_TAG = "Repeater Sender";
 static HardwareSerial MatrixSerial(2);
 
+static void MatrixNamesTask(void *argument) {
+  RepeaterSender *sender = static_cast<RepeaterSender *>(argument);
+  for (;;) {
+    const OPP2::SystemState snapshot = Opp2Handler::getInstance().getStateCopy();
+    if (snapshot.piste_id[0] != '\0') {
+      const uint8_t present = (snapshot.fencers.left.fencer.present ? 1 : 0) |
+                              (snapshot.fencers.right.fencer.present ? 2 : 0);
+      sender->SendMatrixNames(snapshot.fencers.left.fencer.name,
+                              snapshot.fencers.right.fencer.name, present);
+    }
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
 static uint16_t MatrixUartCrc16(const uint8_t *data, size_t length) {
   uint16_t crc = 0xFFFF;
   for (size_t i = 0; i < length; ++i) {
@@ -23,16 +39,20 @@ static uint16_t MatrixUartCrc16(const uint8_t *data, size_t length) {
   return crc;
 }
 
-static void SendMatrixUart(const struct_message &message) {
-  const uint8_t *payload = reinterpret_cast<const uint8_t *>(&message);
-  const uint8_t length = sizeof(message);
+static void SendMatrixUartPayload(const uint8_t *payload, uint8_t length) {
+  uint8_t frame[sizeof(MatrixNameMessage) + 5];
   const uint16_t crc = MatrixUartCrc16(payload, length);
-  MatrixSerial.write(0xA5);
-  MatrixSerial.write(0x5A);
-  MatrixSerial.write(length);
-  MatrixSerial.write(payload, length);
-  MatrixSerial.write(static_cast<uint8_t>(crc & 0xFF));
-  MatrixSerial.write(static_cast<uint8_t>((crc >> 8) & 0xFF));
+  frame[0] = 0xA5;
+  frame[1] = 0x5A;
+  frame[2] = length;
+  memcpy(frame + 3, payload, length);
+  frame[length + 3] = static_cast<uint8_t>(crc & 0xFF);
+  frame[length + 4] = static_cast<uint8_t>((crc >> 8) & 0xFF);
+  MatrixSerial.write(frame, length + 5);
+}
+
+static void SendMatrixUart(const struct_message &message) {
+  SendMatrixUartPayload(reinterpret_cast<const uint8_t *>(&message), sizeof(message));
 }
 
 // using namespace std;
@@ -81,6 +101,18 @@ void RepeaterSender::begin()
   MatrixSerial.begin(115200, SERIAL_8N1, 16, 17);
   ESP_LOGI(REPEATER_SND_TAG, "Matrix UART started: RX=16 TX=17");
 
+  Preferences networkpreferences;
+  networkpreferences.begin("credentials", false);
+  m_message.piste_ID = networkpreferences.getInt("pisteNr", 500);
+  networkpreferences.end();
+  TaskHandle_t matrixNamesTaskHandle = nullptr;
+  if (xTaskCreatePinnedToCore(MatrixNamesTask, "matrix_names", 6144, this, 1,
+                              &matrixNamesTaskHandle, 0) != pdPASS) {
+    ESP_LOGE(REPEATER_SND_TAG, "Could not start matrix name task");
+  } else {
+    TaskDiagnostics::Register(matrixNamesTaskHandle, "matrix_names");
+  }
+
     // Init ESP-NOW
   if (esp_now_init() != ESP_OK) {
     ESP_LOGE(REPEATER_SND_TAG, "%s","Error initializing ESP-NOW");
@@ -99,10 +131,6 @@ void RepeaterSender::begin()
   ESP_LOGI(REPEATER_SND_TAG, "Wifi channel: %d",peerInfo.channel);
 
   peerInfo.encrypt = false;
-  Preferences networkpreferences;
-  networkpreferences.begin("credentials", false);
-  m_message.piste_ID = networkpreferences.getInt("pisteNr", 500);
-  networkpreferences.end();
 
   RegisterRepeater(m_broadcastAddress);
   RegisterRepeater(m_receiverAddress);
@@ -119,6 +147,26 @@ void RepeaterSender::RegisterRepeater(uint8_t *broadcastAddress)
     return;
   }
 }
+
+void RepeaterSender::SendMatrixEvent(uint32_t eventtype) {
+  struct_message message = {};
+  message.type = EVENT;
+  message.event = eventtype;
+  message.piste_ID = m_message.piste_ID;
+  message.messagenumber = currentNewMessageCount++;
+  SendMatrixUart(message);
+}
+
+void RepeaterSender::SendMatrixNames(const char *left, const char *right, uint8_t present) {
+  MatrixNameMessage message = {};
+  message.version = 1;
+  message.present = present;
+  message.pisteId = m_message.piste_ID;
+  if (left) strncpy(message.left, left, sizeof(message.left) - 1);
+  if (right) strncpy(message.right, right, sizeof(message.right) - 1);
+  SendMatrixUartPayload(reinterpret_cast<const uint8_t *>(&message), sizeof(message));
+}
+
 void RepeaterSender::BroadcastHeartBeat()
 {
   if(millis() < TimeToNextHeartbeat)

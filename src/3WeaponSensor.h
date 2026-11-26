@@ -32,6 +32,11 @@ class MultiWeaponSensor : public Subject<MultiWeaponSensor>,
 public:
   void begin();
   void start();
+  void SetStudentCounterMode(bool enabled) {
+    m_StudentCounterMode = enabled;
+    LightsDuration = enabled ? STUDENT_COUNTER_LIGHTS_DURATION_MS
+                             : m_ConfiguredLightsDuration;
+  }
   /** Default destructor */
   virtual ~MultiWeaponSensor();
 
@@ -188,6 +193,8 @@ private:
   bool LockStarted;
   int TimeToReset;
   int LightsDuration = LIGHTS_DURATION_MS;
+  int m_ConfiguredLightsDuration = LIGHTS_DURATION_MS;
+  bool m_StudentCounterMode = false;
 
   uint32_t ShortIndicatorsDebouncer = 0;
 

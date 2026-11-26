@@ -519,6 +519,25 @@
         const res = await fetch('/api/state', { cache: 'no-store' });
         const s = await res.json();
 
+        const network = s.network || {};
+        const ap = network.ap || {};
+        const router = network.router || {};
+        const mqtt = network.mqtt || {};
+        const apStatus = document.getElementById('networkApStatus');
+        const routerStatus = document.getElementById('networkRouterStatus');
+        const mqttStatus = document.getElementById('networkMqttStatus');
+        apStatus.textContent = ap.available ? 'AP: ' + ap.ip : 'AP: offline';
+        routerStatus.textContent = router.connected
+          ? 'Router: ' + router.ip
+          : 'Router: disconnected';
+        mqttStatus.textContent = mqtt.connected ? 'MQTT: connected' : 'MQTT: offline';
+        apStatus.classList.toggle('connected', !!ap.available);
+        apStatus.classList.toggle('disconnected', !ap.available);
+        routerStatus.classList.toggle('connected', !!router.connected);
+        routerStatus.classList.toggle('disconnected', !router.connected);
+        mqttStatus.classList.toggle('connected', !!mqtt.connected);
+        mqttStatus.classList.toggle('disconnected', !mqtt.connected);
+
         document.getElementById('btnScoreLeft').textContent = s.left.score;
         document.getElementById('btnScoreRight').textContent = s.right.score;
         document.getElementById('pisteLabel').textContent = s.piste_label;
@@ -530,7 +549,7 @@
         document.getElementById('matchState').textContent = APPARATUS_STATE[s.apparatus_state] || '?';
         document.getElementById('matchNum').textContent = s.match_num;
         document.getElementById('matchRound').textContent = s.round;
-        document.getElementById('matchWeapon').textContent = WEAPON[s.weapon] || '?';
+        document.getElementById('matchWeapon').textContent = s.student_counter_mode ? 'HITS' : (WEAPON[s.weapon] || '?');
         document.getElementById('matchFormat').textContent = matchFormatLabel(s.phase_type, s.match_type);
 
         // Both sides, not just one -- "who fences who" needs a pairing, a

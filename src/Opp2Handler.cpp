@@ -931,6 +931,8 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
       ESP_LOGW(OPP2_TAG, "[UI] END ignored in W state — press BEGIN first");
       break;
     }
+    if (m_pFSM)
+      m_pFSM->FinalizeOvertimeResult();
     {
       OPP2::ApparatusStateMsg newState;
       newState.state = OPP2::ApparatusState::ENDING;
@@ -1559,6 +1561,42 @@ void Opp2Handler::update(FencingStateMachine *subject, uint32_t eventtype) {
   }
     bTransmit = false;
     break;
+
+  case EVENT_OVERTIME_RESULT: {
+    bool changed = false;
+    if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      OPP2::FencerStatus &left = m_State.score.left.status;
+      OPP2::FencerStatus &right = m_State.score.right.status;
+      if (event_data == OVERTIME_RESULT_CLEAR) {
+        if (left == OPP2::FencerStatus::VICTORY || left == OPP2::FencerStatus::DEFEAT) {
+          left = OPP2::FencerStatus::UNDEFINED;
+          changed = true;
+        }
+        if (right == OPP2::FencerStatus::VICTORY || right == OPP2::FencerStatus::DEFEAT) {
+          right = OPP2::FencerStatus::UNDEFINED;
+          changed = true;
+        }
+      } else if ((event_data == OVERTIME_RESULT_LEFT || event_data == OVERTIME_RESULT_RIGHT) &&
+                 (left == OPP2::FencerStatus::UNDEFINED || left == OPP2::FencerStatus::VICTORY || left == OPP2::FencerStatus::DEFEAT) &&
+                 (right == OPP2::FencerStatus::UNDEFINED || right == OPP2::FencerStatus::VICTORY || right == OPP2::FencerStatus::DEFEAT)) {
+        const OPP2::FencerStatus newLeft = event_data == OVERTIME_RESULT_LEFT ? OPP2::FencerStatus::VICTORY : OPP2::FencerStatus::DEFEAT;
+        const OPP2::FencerStatus newRight = event_data == OVERTIME_RESULT_RIGHT ? OPP2::FencerStatus::VICTORY : OPP2::FencerStatus::DEFEAT;
+        changed = left != newLeft || right != newRight;
+        left = newLeft;
+        right = newRight;
+      }
+      xSemaphoreGiveRecursive(m_StateMutex);
+    } else {
+      ESP_LOGW(OPP2_TAG, "[MUTEX] EVENT_OVERTIME_RESULT timeout");
+    }
+    if (changed) {
+      PublishScore();
+      PushCachedStatusToCyrano();
+      notify(EVENT_CYRANO_SEND_INFO);
+    }
+    bTransmit = false;
+    break;
+  }
 
   case EVENT_UW2F_TIMER: {
     // Extract UW2F timer value

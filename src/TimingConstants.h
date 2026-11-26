@@ -15,6 +15,7 @@ constexpr int Foil_LameLeak_us = 2000;
 
 constexpr int EpeeContactTime_us = 6000;
 constexpr int Epee_DosSantosCorrection_us = 150;
+constexpr int STUDENT_COUNTER_LIGHTS_DURATION_MS = 250;
 
 constexpr int SabreContactTime_us = 120;
 constexpr int Sabre_DosSantosCorrection_us = 2 * SabreContactTime_us / 3;

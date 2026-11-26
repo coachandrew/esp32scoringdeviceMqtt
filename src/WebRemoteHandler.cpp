@@ -1,6 +1,7 @@
 // Copyright (c) Piet Wauters 2026 <piet.wauters@gmail.com>
 #include "WebRemoteHandler.h"
 #include "EventDefinitions.h"
+#include "FencingStateMachine.h"
 #include "Opp2Handler.h"
 #include "UDPIOHandler.h"
 #include "esp_heap_caps.h"
@@ -12,6 +13,7 @@
 #include <cstdlib>
 
 static const char *WEB_REMOTE_TAG = "WebRemote";
+extern AtlasAsyncMqttClient &mqttClient;
 
 // Concurrency guard -- traced 2026-08-12 to a real crash: several genuinely
 // concurrent requests (a phone's poll() overlapping a button POST, or
@@ -207,7 +209,16 @@ void WebRemoteHandler::handleState(AsyncWebServerRequest *request) {
   jsonEscape(state.fencers.left.fencer.nation, leftNoc, sizeof(leftNoc));
   jsonEscape(state.fencers.right.fencer.nation, rightNoc, sizeof(rightNoc));
 
-  char buf[960];
+  const IPAddress apIp = WiFi.softAPIP();
+  const bool apAvailable = apIp[0] != 0;
+  const bool routerConnected = WiFi.status() == WL_CONNECTED;
+  const IPAddress routerIp = routerConnected ? WiFi.localIP() : IPAddress(0, 0, 0, 0);
+  char apIpText[16];
+  char routerIpText[16];
+  snprintf(apIpText, sizeof(apIpText), "%u.%u.%u.%u", apIp[0], apIp[1], apIp[2], apIp[3]);
+  snprintf(routerIpText, sizeof(routerIpText), "%u.%u.%u.%u", routerIp[0], routerIp[1], routerIp[2], routerIp[3]);
+
+  char buf[1280];
   int len = snprintf(
       buf, sizeof(buf),
       "{\"apparatus_state\":%d,"
@@ -219,6 +230,11 @@ void WebRemoteHandler::handleState(AsyncWebServerRequest *request) {
       "\"clock\":{\"running\":%s,\"time_ms\":%u},"
       "\"round\":%u,"
       "\"weapon\":%d,"
+      "\"student_counter_mode\":%s,"
+      "\"network\":{"
+      "\"ap\":{\"available\":%s,\"ip\":\"%s\"},"
+      "\"router\":{\"connected\":%s,\"ip\":\"%s\"},"
+      "\"mqtt\":{\"connected\":%s}},"
       "\"match_num\":%u,"
       "\"phase_type\":%d,"
       "\"match_type\":%d,"
@@ -236,6 +252,11 @@ void WebRemoteHandler::handleState(AsyncWebServerRequest *request) {
       state.clock.running ? "true" : "false", state.clock.time_ms,
       state.match.round,
       static_cast<int>(state.match.weapon),
+      FencingStateMachine::getInstance().IsStudentCounterMode() ? "true"
+                             : "false",
+      apAvailable ? "true" : "false", apIpText,
+      routerConnected ? "true" : "false", routerIpText,
+      mqttClient.isConnected() ? "true" : "false",
       state.match.match_num,
       static_cast<int>(state.match.phase_type),
       static_cast<int>(state.match.type),
