@@ -19,5 +19,6 @@ struct __attribute__((packed)) MatrixNameMessage {
   char right[32];
 };
 static_assert(sizeof(MatrixNameMessage) == 70, "Unexpected matrix name packet size");
+#define MATRIX_NAME_AUTO_EPEE_MODE_FLAG 0x04
 
 #endif // REPEATERDEFS_H

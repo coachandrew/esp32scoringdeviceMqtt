@@ -141,6 +141,8 @@ void AutoRef::activate(bool restart) {
   if (m_enabled && !restart)
     return;
 
+  FencingStateMachine::getInstance().SetAutoEpeeScoreMode(false);
+
   auto &strip = WS2812B_LedStrip::getInstance();
   strip.ClearAll();
   strip.startAnimation(EVENT_WS2812_AUTOREF_MODE);

@@ -50,6 +50,8 @@ public:
   }
   void SetStudentCounterMode(bool enabled);
   bool IsStudentCounterMode() const { return m_StudentCounterMode; }
+  void SetAutoEpeeScoreMode(bool enabled);
+  bool IsAutoEpeeScoreMode() const { return m_AutoEpeeScoreMode; }
   void FinalizeOvertimeResult();
   void ProcessDisplayMessage(const EFP1Message &input);
   void PeriodicallyBroadcastFullState(class RepeaterSender *TheRepeater,
@@ -251,9 +253,13 @@ private:
   uint32_t m_Lights = 0;
   bool m_LightsChanged = true; //!< Member variable "m_LightsChanged"
   bool m_StudentCounterMode = false;
+  bool m_AutoEpeeScoreMode = false;
   uint16_t m_StudentHitsLeft = 0;
   uint16_t m_StudentHitsRight = 0;
   uint32_t m_StudentHitLights = 0;
+  bool m_AutoEpeeExchangePending = false;
+  uint32_t m_AutoEpeePendingLights = 0;
+  uint32_t m_AutoEpeeHitLights = 0;
   uint32_t m_OvertimeResult = OVERTIME_RESULT_CLEAR;
   TimerState_t m_Timerstate;   //!< Member variable "m_Timerstate"
   uint32_t m_timeToRearm = 0;

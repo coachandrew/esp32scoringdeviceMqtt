@@ -21,8 +21,10 @@ static void MatrixNamesTask(void *argument) {
     if (snapshot.piste_id[0] != '\0') {
       const uint8_t present = (snapshot.fencers.left.fencer.present ? 1 : 0) |
                               (snapshot.fencers.right.fencer.present ? 2 : 0);
+      const uint8_t modeFlags = FencingStateMachine::getInstance().IsAutoEpeeScoreMode()
+                ? MATRIX_NAME_AUTO_EPEE_MODE_FLAG : 0;
       sender->SendMatrixNames(snapshot.fencers.left.fencer.name,
-                              snapshot.fencers.right.fencer.name, present);
+              snapshot.fencers.right.fencer.name, present | modeFlags);
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
   }

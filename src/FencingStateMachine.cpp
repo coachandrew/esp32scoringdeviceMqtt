@@ -1,6 +1,7 @@
 // Copyright (c) Piet Wauters 2022 <piet.wauters@gmail.com>
 #include "FencingStateMachine.h"
 #include "AutoRef.h"
+#include "AutoEpeeScoring.h"
 #include "OvertimeOutcome.h"
 #include "FlashWriteGuard.h"
 #include "RTOSSettings.h"
@@ -105,6 +106,11 @@ void FencingStateMachine::update(MultiWeaponSensor *subject,
 }
 
 void FencingStateMachine::SetStudentCounterMode(bool enabled) {
+  if (enabled)
+    m_AutoEpeeScoreMode = false;
+  m_AutoEpeeExchangePending = false;
+  m_AutoEpeePendingLights = 0;
+  m_AutoEpeeHitLights = m_Lights & (MASK_RED | MASK_GREEN);
   m_StudentCounterMode = enabled;
   if (m_TheSensor)
     m_TheSensor->SetStudentCounterMode(enabled);
@@ -113,6 +119,20 @@ void FencingStateMachine::SetStudentCounterMode(bool enabled) {
   m_StudentHitsLeft = 0;
   m_StudentHitsRight = 0;
   m_StudentHitLights = m_Lights & (MASK_RED | MASK_GREEN);
+  PublishStudentCounterState();
+}
+
+void FencingStateMachine::SetAutoEpeeScoreMode(bool enabled) {
+  const bool nextMode = enabled && m_MachineWeapon == EPEE && !m_StudentCounterMode;
+  if (nextMode == m_AutoEpeeScoreMode)
+    return;
+
+  m_AutoEpeeScoreMode = nextMode;
+  m_AutoEpeeExchangePending = false;
+  m_AutoEpeePendingLights = 0;
+  m_AutoEpeeHitLights = m_Lights & (MASK_RED | MASK_GREEN);
+  if (nextMode)
+    AutoRef::getInstance().setEnabled(false);
   PublishStudentCounterState();
 }
 
@@ -130,6 +150,8 @@ void FencingStateMachine::PublishStudentCounterState() {
   uint32_t event = EVENT_MATRIX_STUDENT_COUNTER;
   if (m_StudentCounterMode)
     event |= MATRIX_STUDENT_COUNTER_MODE_MASK;
+  if (m_AutoEpeeScoreMode)
+    event |= MATRIX_AUTO_EPEE_SCORE_MODE_MASK;
   event |= static_cast<uint32_t>(m_StudentHitsLeft) &
            MATRIX_STUDENT_COUNTER_SIDE_MASK;
   event |= (static_cast<uint32_t>(m_StudentHitsRight) &
@@ -269,6 +291,9 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
 
   case UI_INPUT_START_TIMER:
     if (m_Timerstate != MATCH_ENDED) {
+      m_AutoEpeeExchangePending = false;
+      m_AutoEpeePendingLights = 0;
+      m_AutoEpeeHitLights = m_Lights & (MASK_RED | MASK_GREEN);
       m_Timer.StartTimer();
       StateChanged(EVENT_TIMER_STATE | 0x00000001);
       if ((FIGHTING == m_Timerstate) &&
@@ -599,7 +624,10 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
       break;
 
     case EPEE:
-      SetStudentCounterMode(true);
+      if (m_AutoEpeeScoreMode)
+        SetStudentCounterMode(true);
+      else
+        SetAutoEpeeScoreMode(true);
       break;
 
     case UNKNOWN:
@@ -723,6 +751,9 @@ void FencingStateMachine::ResetAll() {
   m_StudentHitsLeft = 0;
   m_StudentHitsRight = 0;
   m_StudentHitLights = 0;
+  m_AutoEpeeExchangePending = false;
+  m_AutoEpeePendingLights = 0;
+  m_AutoEpeeHitLights = m_Lights & (MASK_RED | MASK_GREEN);
   if (m_StudentCounterMode)
     PublishStudentCounterState();
   m_Timer.StopTimer();
@@ -836,6 +867,7 @@ char ChronoString[32];
 int RestartTimerTime;
 void FencingStateMachine::DoStateMachineTick() {
   bool idle = true;
+  const bool timerRunningAtTickStart = m_Timer.IsRunning();
   // while (!xSemaphoreTake(timerSemaphore_FSMPeriod, 1 / (portTICK_PERIOD_MS))
   // == pdTRUE); // check with 1 ms timeout
   // while(xSemaphoreTake(timerSemaphore_FSMPeriod, 0) == pdTRUE)
@@ -896,6 +928,49 @@ void FencingStateMachine::DoStateMachineTick() {
       m_GlobalIdle = false;
     }
     m_LastLightEventTime = millis();
+    const uint32_t currentHitLights = m_Lights & (MASK_RED | MASK_GREEN);
+    const uint8_t newHitSides = autoEpeeHitEdges(currentHitLights, m_AutoEpeeHitLights);
+    m_AutoEpeeHitLights = currentHitLights;
+    const bool autoEpeeActive = m_AutoEpeeScoreMode && !m_StudentCounterMode &&
+                                m_MachineWeapon == EPEE &&
+                                !AutoRef::getInstance().isEnabled();
+    if (!autoEpeeActive) {
+      m_AutoEpeeExchangePending = false;
+      m_AutoEpeePendingLights = 0;
+    } else {
+      if (!m_AutoEpeeExchangePending &&
+          autoEpeeCanStartExchange(newHitSides, timerRunningAtTickStart,
+                                   m_AutoEpeeScoreMode,
+                                   m_MachineWeapon == EPEE,
+                                   m_StudentCounterMode,
+                                   AutoRef::getInstance().isEnabled())) {
+        m_AutoEpeeExchangePending = true;
+        m_AutoEpeePendingLights = 0;
+      }
+      if (m_AutoEpeeExchangePending) {
+        m_AutoEpeePendingLights |= currentHitLights;
+        if (currentHitLights == 0) {
+          const uint8_t awardSides = autoEpeeAwardSides(
+              m_AutoEpeePendingLights,
+              m_Timerstate == ADDITIONAL_MINUTE,
+              m_ScoreLeft, m_ScoreRight, get_max_score());
+          m_AutoEpeeExchangePending = false;
+          m_AutoEpeePendingLights = 0;
+          if (awardSides & 1) {
+            const unsigned int previousScore = m_ScoreLeft;
+            incrementScoreAndCheckForMinuteBreak(true);
+            if (m_ScoreLeft != previousScore)
+              StateChanged(EVENT_SCORE_LEFT | m_ScoreLeft);
+          }
+          if (awardSides & 2) {
+            const unsigned int previousScore = m_ScoreRight;
+            incrementScoreAndCheckForMinuteBreak(false);
+            if (m_ScoreRight != previousScore)
+              StateChanged(EVENT_SCORE_RIGHT | m_ScoreRight);
+          }
+        }
+      }
+    }
     if ((FIGHTING == m_Timerstate) || (ADDITIONAL_MINUTE == m_Timerstate)) {
       if (GetRed() || GetGreen()) {
         if (m_Timer.IsRunning()) {
@@ -956,6 +1031,8 @@ void FencingStateMachine::DoStateMachineTick() {
   if (m_WeaponChanged) {
     m_WeaponChanged = false;
     idle = false;
+    if (m_AutoEpeeScoreMode && m_MachineWeapon != EPEE)
+      SetAutoEpeeScoreMode(false);
     switch (m_MachineWeapon) {
     case FOIL:
       StateChanged(EVENT_WEAPON | WEAPON_MASK_FOIL);
