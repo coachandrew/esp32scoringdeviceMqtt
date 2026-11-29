@@ -2,6 +2,8 @@
 #include "AbsoluteTime.h"
 #include "EFP1Message.h"
 #include "MDNSResolver.h"
+#include "MqttCloudConfig.h"
+#include "MqttTopicConfig.h"
 #include "Opp2Handler.h"
 #include <esp_log.h>
 #include <string>
@@ -29,10 +31,9 @@ CyranoHandler::CyranoHandler() : m_CachedStatusValid(false) {
 
 auto &mqttClient = AtlasAsyncMqttClient::getInstance();
 char mqttServer[16];           // MQTT Broker address
-const int mqttPort = 1883;     // MQTT Broker port (testing: no TLS)
+const uint16_t mqttPort = 1883; // Local MQTT broker port (no TLS)
 const char *mqttUser = "";     // MQTT username (optional)
 const char *mqttPassword = ""; // MQTT password (optional)
-char *mqttClientId;            // MQTT Client ID
 // ════════════════════════════════════════════════════════════════════════════
 // Cache Management (Phase 6 stack safety fix)
 // ════════════════════════════════════════════════════════════════════════════
@@ -69,8 +70,6 @@ void CyranoHandler::RebuildCachedStrings() {
 void CyranoHandler::Begin() {
 
   networkpreferences.begin("credentials", false);
-  uint32_t PisteNr = networkpreferences.getInt("pisteNr", 304);
-  String pisteName = networkpreferences.getString("Pistename", "");
   CyranoPort = networkpreferences.getUShort("CyranoPort", CYRANO_PORT);
   CyranoBroadcastPort =
       networkpreferences.getUShort("CyranoBcPort", CYRANO_BROADCAST_PORT);
@@ -83,27 +82,32 @@ void CyranoHandler::Begin() {
   mqttServer[15] = '\0'; // strncpy does not guarantee NUL-termination when the source is >= 16 bytes
   networkpreferences.end();
 
-  // PisteNr is uint32_t; NVS getInt() returning -1 (unset) wraps to
-  // 4294967295, a 10-digit value -- "Piste_001"-sized alloc overflowed the
-  // heap for any PisteNr >= 10000, including that unset case. 24 bytes
-  // covers "Piste_" (6) + up to 10 digits + NUL with margin.
-  mqttClientId = (char *)malloc(24);
-  snprintf(mqttClientId, 24, "Piste_%.3u", PisteNr);
+  char mqttClientId[32];
+  snprintf(mqttClientId, sizeof(mqttClientId), "OpenPiste-%012llX",
+           static_cast<unsigned long long>(ESP.getEfuseMac()));
 
   // NOTE: MQTT callbacks, connection, and NTP now managed by Opp2Handler
   // CyranoHandler still uses the shared mqttClient for publishing
 
-  IPAddress theBroker;
-  uint16_t resolvedPort = mqttPort; // Default port
-
-  theBroker.fromString(mqttServer);
-
-  IPAddress resolvedBroker =
-      MDNSResolver::getInstance().resolveHostname(mdnsName, theBroker);
-  mqttClient.setServer(resolvedBroker, resolvedPort);
-  mqttClient.setTLS(false);
-  mqttClient.setCredentials(mqttUser, mqttPassword);
-  mqttClient.setClientId(mqttClientId);
+  if (MqttCloudConfig::isActive()) {
+    const MqttCloudConfig::Settings &cloud = MqttCloudConfig::settings();
+    char cloudClientId[32];
+    snprintf(cloudClientId, sizeof(cloudClientId), "OpenPiste-%012llX",
+             static_cast<unsigned long long>(ESP.getEfuseMac()));
+    mqttClient.setCloudTLS();
+    mqttClient.setServer(std::string(cloud.host), cloud.port);
+    mqttClient.setCredentials(cloud.username, cloud.password);
+    mqttClient.setClientId(cloudClientId);
+  } else {
+    IPAddress theBroker;
+    theBroker.fromString(mqttServer);
+    IPAddress resolvedBroker =
+        MDNSResolver::getInstance().resolveHostname(mdnsName, theBroker);
+    mqttClient.setServer(resolvedBroker, mqttPort);
+    mqttClient.setTLS(false);
+    mqttClient.setCredentials(mqttUser, mqttPassword);
+    mqttClient.setClientId(mqttClientId);
+  }
 
   // NOTE: LWT set by Opp2Handler (OPP2 is primary protocol)
 }
@@ -156,10 +160,11 @@ void CyranoHandler::SendInfoMessage() {
 
   // Level 1: mirror raw EFP1.1 payload to MQTT
   if (mqttClient.isConnected()) {
-    char efp1Topic[64];
+    char efp1Topic[96];
     char pisteId[OPP2::PISTE_ID_MAX];
     Opp2Handler::getInstance().getPisteId(pisteId);
-    snprintf(efp1Topic, sizeof(efp1Topic), "openpiste/%s/apparatus/efp1", pisteId);
+    MqttTopicConfig::build(pisteId, "apparatus", "efp1", efp1Topic,
+                 sizeof(efp1Topic));
     mqttClient.publish(efp1Topic, 0, false, pCyranoMsg, cyranoLen);
   }
 
@@ -245,10 +250,11 @@ void CyranoHandler::update(Opp2Handler *subject, uint32_t eventtype) {
                                   SoftwareIPAddress(), CyranoBroadcastPort,
                                   TCPIP_ADAPTER_IF_STA);
       if (mqttClient.isConnected()) {
-        char efp1Topic[64];
+        char efp1Topic[96];
         char pisteId[OPP2::PISTE_ID_MAX];
         Opp2Handler::getInstance().getPisteId(pisteId);
-        snprintf(efp1Topic, sizeof(efp1Topic), "openpiste/%s/apparatus/efp1", pisteId);
+        MqttTopicConfig::build(pisteId, "apparatus", "efp1", efp1Topic,
+                   sizeof(efp1Topic));
         mqttClient.publish(efp1Topic, 0, false, pCyranoMsg, cyranoLen);
       }
     }
@@ -268,10 +274,11 @@ void CyranoHandler::update(Opp2Handler *subject, uint32_t eventtype) {
                                   SoftwareIPAddress(), CyranoBroadcastPort,
                                   TCPIP_ADAPTER_IF_STA);
       if (mqttClient.isConnected()) {
-        char efp1Topic[64];
+        char efp1Topic[96];
         char pisteId[OPP2::PISTE_ID_MAX];
         Opp2Handler::getInstance().getPisteId(pisteId);
-        snprintf(efp1Topic, sizeof(efp1Topic), "openpiste/%s/apparatus/efp1", pisteId);
+        MqttTopicConfig::build(pisteId, "apparatus", "efp1", efp1Topic,
+                   sizeof(efp1Topic));
         mqttClient.publish(efp1Topic, 0, false, pCyranoMsg, cyranoLen);
       }
     }

@@ -6,6 +6,9 @@
 // that doesn't collide (both define HTTP_GET/HTTP_POST/etc).
 #include "network.h"
 #include "esp_log.h"
+#include "MqttBrokerValidation.h"
+#include "MqttCloudConfig.h"
+#include "MqttTopicConfig.h"
 #include <Preferences.h>
 #include <cstdio>
 #include <cstring>
@@ -191,7 +194,8 @@ void AppSettings::handleGet(AsyncWebServerRequest *request) {
                 "Arial,sans-serif}.atlas-panel{max-width:480px;margin:0 auto}"
                 ".settings-row{display:flex;justify-content:space-between;"
                 "align-items:center;margin:10px 0;gap:12px}"
-                ".settings-row input[type='text']{background:#1a1a1a;color:#fff;"
+                ".settings-row input[type='text'],.settings-row input[type='password'],"
+                ".settings-row select{background:#1a1a1a;color:#fff;"
                 "border:1px solid #444;border-radius:6px;padding:6px}"
                 ".atlas-btn{display:block;width:80%;margin:12px auto;padding:14px;"
                 "background:#17375E;color:#fff;border:none;border-radius:12px;"
@@ -239,16 +243,123 @@ void AppSettings::handleGet(AsyncWebServerRequest *request) {
             pistename + "' maxlength='8'></div>";
   }
   html += "<button type='submit' class='atlas-btn atlas-wide'>Save and Restart</button>";
+  html += "</form>";
   html += "<a class='atlas-btn atlas-wide' style='text-decoration:none;display:block;box-sizing:border-box' href='/wps'>WPS WiFi Setup</a>";
-  // Links to "/" (the landing page), not "/remote": in repeater mode
-  // /remote is not registered, and "/" now offers the remote link itself
-  // only when it exists (see network.cpp startCalibrationWebServer()).
-  html += "</form><a class='atlas-btn atlas-wide' style='text-decoration:none;display:block;box-sizing:border-box' href='/'>&larr; Back</a>";
+
+  {
+    MqttCloudConfig::Settings cloud;
+    bool hasCloud = MqttCloudConfig::getSavedCloudSettings(cloud);
+    html += "<h3>MQTT Broker Profile</h3>";
+    html += "<p>Current: " + String(MqttCloudConfig::isActive() ? "cloud" : "local") +
+            (MqttCloudConfig::isActive() && !MqttCloudConfig::isUsable()
+                 ? " (invalid configuration)" : "") + "</p>";
+
+    html += "<form method='POST' action='/settings'>";
+    html += "<input type='hidden' name='MQTTAction' value='savecloud'>";
+    html += "<div class='settings-row'><label>HiveMQ hostname</label>"
+            "<input type='text' name='MqttCloudHost' value='";
+    if (hasCloud) html += String(cloud.host);
+    html += "' maxlength='253'></div>";
+    html += "<div class='settings-row'><label>MQTT TLS port</label>"
+            "<input type='text' name='MqttCloudPort' value='";
+    html += hasCloud ? String(cloud.port) : "8883";
+    html += "' maxlength='5'></div>";
+    html += "<div class='settings-row'><label>MQTT username</label>"
+            "<input type='text' name='MqttCloudUsername' value='";
+    if (hasCloud) html += String(cloud.username);
+    html += "' maxlength='128'></div>";
+    html += "<div class='settings-row'><label>MQTT password</label>"
+            "<input type='password' name='MqttCloudPassword' value='' maxlength='128'></div>";
+    html += "<p style='color:#f5c542'>Stored unencrypted in device flash.</p>";
+    html += "<button type='submit' class='atlas-btn atlas-wide'>Save Cloud and Restart</button>";
+    html += "</form>";
+
+    html += "<form method='POST' action='/settings'>";
+    html += "<input type='hidden' name='MQTTAction' value='cloud'>";
+    html += "<button type='submit' class='atlas-btn atlas-wide'>Select Cloud and Restart</button>";
+    html += "</form>";
+
+    html += "<form method='POST' action='/settings'>";
+    html += "<input type='hidden' name='MQTTAction' value='local'>";
+    html += "<button type='submit' class='atlas-btn atlas-wide'>Switch to Local and Restart</button>";
+    html += "</form>";
+  }
+
+  html += "<h3>OPP2 Topic Format</h3>";
+  html += "<p>Active: ";
+  html += MqttTopicConfig::usesClubFormat()
+              ? "openpiste/{club}/{piste}/{publisher}/{type}"
+              : "openpiste/{piste_id}/{publisher}/{type}";
+  html += "</p>";
+  html += "<form method='POST' action='/settings'>";
+  html += "<input type='hidden' name='MQTTAction' value='topicformat'>";
+  html += "<div class='settings-row'><label>Topic layout</label><select name='TopicFormat'>";
+  html += MqttTopicConfig::usesClubFormat()
+              ? "<option value='legacy'>Legacy</option><option value='club' selected>Club / piste</option>"
+              : "<option value='legacy' selected>Legacy</option><option value='club'>Club / piste</option>";
+  html += "</select></div>";
+  html += "<div class='settings-row'><label>Club ID</label><input type='text' name='ClubId' value='";
+  html += String(MqttTopicConfig::clubId());
+  html += "' maxlength='32'></div>";
+  html += "<p>Club / piste format uses the saved numeric Piste Number (0-999)."
+          " Club ID permits letters, numbers, hyphens, and underscores.</p>";
+  html += "<button type='submit' class='atlas-btn atlas-wide'>Save Topic Format and Restart</button>";
+  html += "</form>";
+
+  html += "<a class='atlas-btn atlas-wide' style='text-decoration:none;display:block;box-sizing:border-box' href='/'>&larr; Back</a>";
   html += "</div></body></html>";
   request->send(200, "text/html; charset=utf-8", html);
 }
 
 void AppSettings::handlePost(AsyncWebServerRequest *request) {
+  if (request->hasParam("MQTTAction", true)) {
+    String action = request->getParam("MQTTAction", true)->value();
+    bool saved = false;
+    if (action == "savecloud") {
+      String host = request->hasParam("MqttCloudHost", true)
+                        ? request->getParam("MqttCloudHost", true)->value()
+                        : "";
+      String portText = request->hasParam("MqttCloudPort", true)
+                            ? request->getParam("MqttCloudPort", true)->value()
+                            : "8883";
+      String username = request->hasParam("MqttCloudUsername", true)
+                            ? request->getParam("MqttCloudUsername", true)->value()
+                            : "";
+      String password = request->hasParam("MqttCloudPassword", true)
+                            ? request->getParam("MqttCloudPassword", true)->value()
+                            : "";
+      uint16_t port = parseBrokerPort(portText.c_str());
+      saved = MqttCloudConfig::saveCloudProfile(host.c_str(), port,
+                                                username.c_str(), password.c_str());
+    } else if (action == "cloud") {
+      saved = MqttCloudConfig::selectCloudProfile();
+    } else if (action == "local") {
+      saved = MqttCloudConfig::selectLocalProfile();
+    } else if (action == "topicformat") {
+      String format = request->hasParam("TopicFormat", true)
+                          ? request->getParam("TopicFormat", true)->value()
+                          : "";
+      String club = request->hasParam("ClubId", true)
+                        ? request->getParam("ClubId", true)->value()
+                        : "";
+      if (format == "legacy")
+        saved = MqttTopicConfig::save(false, club.c_str());
+      else if (format == "club")
+        saved = MqttTopicConfig::save(true, club.c_str());
+    }
+
+    if (!saved) {
+      request->send(400, "text/plain",
+                    "Invalid or unavailable MQTT profile settings.");
+      return;
+    }
+    request->send(200, "text/plain", "Saved. Restarting...");
+    ESP_LOGI(SETTINGS_TAG, "MQTT profile changed, restarting");
+    delay(200);
+    ESP.restart();
+    return;
+  }
+
   for (size_t i = 0; i < kNumSettings; i++) {
     const SettingDescriptor &d = kSettings[i];
     String value =

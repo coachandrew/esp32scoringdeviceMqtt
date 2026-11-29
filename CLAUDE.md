@@ -289,9 +289,15 @@ FreeRTOS mutex (`m_StateMutex`) protects `OPP2::SystemState` for dual-core acces
 ### Topic structure
 ```
 openpiste/{piste_id}/{publisher}/{message_type}
+openpiste/{club_id}/{piste_number}/{publisher}/{message_type}
 ```
-Publisher values: `apparatus`, `software`, `remote`.
-Piste ID and publisher are in the topic — **never duplicated in the payload**.
+The legacy layout is the default. The optional club-namespaced layout supports
+clubs that reuse piste numbers; it uses the configured numeric Piste Number and
+a stable club ID (letters, numbers, `-`, `_`, max 32 characters). The apparatus
+ID must not equal `_provision` (case-insensitive). The apparatus and CMS must
+select the same layout. Publisher values remain `apparatus`,
+`software`, `remote`; routing identity is in the topic and is not duplicated
+in OPP2 payloads. Existing message payloads, QoS, and retain rules are unchanged.
 
 ### QoS and retained rules
 

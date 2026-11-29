@@ -55,9 +55,11 @@ public:
                    const char *ca_pem = nullptr);
   void setTLS(bool enable, const std::string &caCert = "") {
     m_tlsEnabled = enable;
+    m_usePublicCertBundle = false;
     m_ca_cert = caCert;
     m_port = enable ? 8883 : 1883;
   };
+  void setCloudTLS();
   // Connection status
   bool isConnected();
 
@@ -76,6 +78,7 @@ private:
   std::string m_host;
   uint16_t m_port = 1883;
   bool m_tlsEnabled = false;
+  bool m_usePublicCertBundle = false;
   // Connection status flag
   bool m_connected = false;
   std::string m_username;

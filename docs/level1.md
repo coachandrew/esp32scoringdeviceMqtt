@@ -55,31 +55,34 @@ A native MQTT apparatus (such as the OpenPiste ESP32 device) does not need a bri
 
 ## 4. Topic structure
 
-Level 1 uses the same topic hierarchy as Level 2:
+Level 1 uses the same selected topic layout as Level 2:
 
 ```
 openpiste/{piste_id}/{publisher}/efp1
+openpiste/{club_id}/{piste_number}/{publisher}/efp1
 ```
 
 | Segment | Values |
 |---------|--------|
 | `piste_id` | Piste identifier — number, name, or colour, e.g. `1`, `podium`, `rouge` |
+| `club_id` | Stable club namespace used when club-namespaced layout is selected |
+| `piste_number` | Configured numeric piste number used with `club_id` |
 | `publisher` | `apparatus` or `software` |
 | `efp1` | Fixed — identifies this as a Level 1 message |
 
-**Apparatus → broker** (INFO, NEXT, PREV messages):
+**Apparatus → broker** (INFO, NEXT, PREV messages; legacy layout):
 ```
 openpiste/{piste_id}/apparatus/efp1
 ```
 
-**Software → broker** (HELLO, DISP, ACK, NAK messages):
+**Software → broker** (HELLO, DISP, ACK, NAK messages; legacy layout):
 ```
 openpiste/{piste_id}/software/efp1
 ```
 
-The piste identifier is encoded in the EFP1.1 payload itself (the `PisteId` field). The topic and the payload are consistent — the topic segment is used for routing and filtering, the payload field is what the CMS and apparatus validate.
+For the club-namespaced layout, the corresponding topics are `openpiste/{club_id}/{piste_number}/apparatus/efp1` and `openpiste/{club_id}/{piste_number}/software/efp1`. The EFP1.1 payload remains unchanged and continues to carry its legacy `PisteId` field; the MQTT topic's club/piste pair is used for broker routing and filtering.
 
-The `apparatus`/`software` split is a routing convenience, not a strict requirement. The EFP1.1 `Command` field is self-identifying: INFO, NEXT, and PREV can only originate from apparatus; HELLO, DISP, ACK, and NAK can only originate from software. An implementation that prefers a single subscription may use `openpiste/{piste_id}/efp1` for all traffic and derive direction from the payload. The split is retained here because it enables broker-level filtering without payload parsing, supports per-role access control consistent with the Level 2 ACL model, and allows the bridge to route by UDP source IP without touching the payload.
+The `apparatus`/`software` split is a routing convenience, not a strict requirement. The EFP1.1 `Command` field is self-identifying: INFO, NEXT, and PREV can only originate from apparatus; HELLO, DISP, ACK, and NAK can only originate from software. An implementation that prefers a single subscription may use `openpiste/{piste_id}/efp1` in legacy layout or `openpiste/{club_id}/{piste_number}/efp1` in club-namespaced layout and derive direction from the payload. The split is retained here because it enables broker-level filtering without payload parsing, supports per-role access control consistent with the Level 2 ACL model, and allows the bridge to route by UDP source IP without touching the payload.
 
 ### QoS and retained
 
@@ -174,7 +177,7 @@ The bridge is a small, stateless relay. It does not parse EFP1.1 payloads — it
 The bridge learns peer IP addresses from the first incoming packet in each direction — the same mechanism used by the existing CyranoHandler implementation.
 
 **MQTT → UDP direction:**
-1. Subscribe to `openpiste/+/apparatus/efp1` and `openpiste/+/software/efp1`.
+1. For legacy layout, subscribe to `openpiste/+/apparatus/efp1` and `openpiste/+/software/efp1`. For club-namespaced layout, subscribe to `openpiste/+/+/apparatus/efp1` and `openpiste/+/+/software/efp1`.
 2. On receipt of an `apparatus/efp1` message: send the payload as a UDP packet to the CMS address on port 50100 (CMS broadcast port).
 3. On receipt of a `software/efp1` message: send the payload as a UDP packet to the apparatus address on port 50101.
 

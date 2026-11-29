@@ -44,7 +44,7 @@ enum class InputProtocol {
  *
  * Design:
  * - Uses shared AtlasAsyncMqttClient singleton (parallel with CyranoHandler)
- * - Publishes to openpiste/{piste_id}/apparatus/* topics
+ * - Publishes to the selected OPP2 topic layout (legacy or club/piste)
  * - Currently apparatus-to-software only (with placeholders for bidirectional)
  * - Sequence numbers managed per-message-type (QoS 1 messages only)
  */

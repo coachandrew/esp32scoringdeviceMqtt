@@ -24,6 +24,8 @@
 #include "FastADC1.h"
 #include "FencingStateMachine.h"
 #include "FlashWriteGuard.h"
+#include "MqttCloudConfig.h"
+#include "MqttTopicConfig.h"
 #include "Opp2Handler.h"
 #include "RTOSSettings.h"
 #include "RepeaterReceiver.h"
@@ -133,6 +135,8 @@ void setup() {
   FlashWriteGuard::init(DisableBrownOut); // capture brownout register, disable
                                           // detection globally
   mypreferences.end();
+  MqttCloudConfig::initialize();
+  MqttTopicConfig::initialize();
 
   MyNetWork = &NetWork::getInstance();
   MyNetWork->begin();
@@ -264,6 +268,7 @@ void setup() {
 // extern HardwareSerial MySerial;
 
 void loop() {
+  MqttCloudConfig::pollSerial();
   /*  // put your main code here, to run repeatedly:
     button->doUpdate();
     if (button->stateHasChanged()) {

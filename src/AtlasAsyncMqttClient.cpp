@@ -9,6 +9,7 @@
 // #define LOG_LOCAL_LEVEL ESP_LOG_INFO
 
 #include "AtlasAsyncMqttClient.h"
+#include "esp_crt_bundle.h"
 #include "RTOSSettings.h"
 #include "esp_task_wdt.h"
 #include <Preferences.h>
@@ -37,6 +38,15 @@ void AtlasAsyncMqttClient::setServer(IPAddress ip, uint16_t port) {
 void AtlasAsyncMqttClient::setServer(const std::string host, uint16_t port) {
   m_host = host;
   m_port = port;
+}
+
+void AtlasAsyncMqttClient::setCloudTLS() {
+  m_tlsEnabled = true;
+  m_usePublicCertBundle = true;
+  m_port = 8883;
+  m_ca_cert.clear();
+  m_client_cert.clear();
+  m_client_key.clear();
 }
 
 void AtlasAsyncMqttClient::setCredentials(const char *username,
@@ -199,7 +209,9 @@ void AtlasAsyncMqttClient::begin() {
   mqtt_cfg.network_timeout_ms = 5000;   // ms, fast socket timeout
 
   // TLS / CA certificate (optional, for server cert verification)
-  if (m_tlsEnabled && !m_ca_cert.empty()) {
+  if (m_tlsEnabled && m_usePublicCertBundle) {
+    mqtt_cfg.crt_bundle_attach = esp_crt_bundle_attach;
+  } else if (m_tlsEnabled && !m_ca_cert.empty()) {
     mqtt_cfg.cert_pem = m_ca_cert.c_str();
     ESP_LOGE(TAG, "certificate set");
 

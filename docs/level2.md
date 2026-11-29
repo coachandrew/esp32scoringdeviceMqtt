@@ -200,16 +200,37 @@ Standard MQTT port 1883 (unencrypted) or 8883 (TLS).
 
 ## 5. Topic structure
 
-All Level 2 topics follow this pattern:
+An installation selects one of these topic layouts and uses it consistently for
+all Level 2 messages:
 
 ```
 openpiste/{piste_id}/{publisher}/{message_type}
+openpiste/{club_id}/{piste_number}/{publisher}/{message_type}
 ```
+
+The first is the legacy layout and remains the device default. The second is
+the club-namespaced layout for installations where different clubs reuse piste
+numbers. In that layout, `club_id` is a stable single topic segment and
+`piste_number` is the apparatus's configured numeric Piste Number (0-999).
+Club IDs may contain letters, numbers, hyphens, and underscores; `/` is not
+allowed. Select the same layout and identifiers in the apparatus and the
+competition management software. Publisher, message type, payload, QoS, and
+retained-message semantics do not change between layouts.
+
+Examples in the message sections below use the legacy layout unless stated
+otherwise. To form a club-namespaced equivalent, insert `{club_id}/{piste_number}`
+in place of `{piste_id}`.
+
+Changing layouts does not automatically delete retained messages under the
+previous layout. Before switching back, account for the possibility that old
+retained state may be delivered during boot recovery.
 
 | Segment | Description | Examples |
 |---------|-------------|---------|
 | `openpiste` | Fixed platform prefix | — |
 | `{piste_id}` | Piste identifier — number, name, or colour | `17`, `podium`, `rouge`, `vert` |
+| `{club_id}` | Stable club namespace, used only in the club-namespaced layout | `club-a` |
+| `{piste_number}` | Configured numeric piste number, used with `{club_id}` | `1`, `17` |
 | `{publisher}` | Role of the publishing device — see values below | `apparatus`, `software`, `remote` |
 | `{message_type}` | Message type as defined in Section 6 | `lights`, `clock`, `score` |
 
@@ -221,7 +242,7 @@ openpiste/{piste_id}/{publisher}/{message_type}
 | `software` | Message published by competition management software |
 | `remote` | Message published by a remote control device |
 
-The `{piste_id}` and `{publisher}` segments in the topic are the **authoritative** sources of piste identity and publisher role respectively. Neither is duplicated in the payload. Consumers that need to store these values alongside the payload (for logging, analytics, or display purposes) MUST extract them from the topic at the time of receipt.
+The piste identity and `{publisher}` segments in the topic are the **authoritative** routing sources. In the legacy layout, piste identity is `{piste_id}`; in the club-namespaced layout it is the `{club_id}` and `{piste_number}` pair. These routing values are not added to OPP2 payloads. Consumers that need to store them alongside a payload MUST extract them from the topic at receipt.
 
 Encoding the publisher role in the topic — rather than in a payload field — allows subscribers to filter by publisher at the broker level, with no payload parsing required. It also maps directly onto broker access control: each publisher role can be restricted to writing only within its own topic namespace (see Section 24). An early draft of this protocol carried a `source` field in every payload for this purpose; this was replaced by the topic segment after considering that routing information belongs in the topic, not in application data.
 
@@ -230,10 +251,13 @@ Useful subscription patterns:
 ```
 openpiste/#                           # all messages from all pistes
 openpiste/17/#                        # all messages from piste 17
+openpiste/club-a/17/#                 # all messages from club-a piste 17
 openpiste/+/apparatus/#               # all apparatus messages from all pistes
+openpiste/+/+/apparatus/#             # all apparatus messages from all club-namespaced pistes
 openpiste/+/apparatus/lights          # lights from all pistes
 openpiste/+/apparatus/score           # scores from all pistes
-openpiste/+/+/control                 # control events from all publishers, all pistes
+openpiste/+/+/control                 # control events in legacy layout
+openpiste/+/+/+/control               # control events in club-namespaced layout
 openpiste/+/apparatus/connection      # connection status from all pistes
 ```
 
@@ -1087,7 +1111,7 @@ Security for Level 2 has not yet been formally specified. The following consider
 
 **Asymmetric access model.** The appropriate model for most deployments is likely: subscribers (displays, monitors, video tools) may connect and subscribe without authentication on port 1883; publishers (apparatus, remote controls, competition software) SHOULD authenticate using MQTT username/password credentials over TLS on port 8883. This allows open read access while protecting the integrity of scoring data.
 
-**Publisher-scoped access control.** The topic structure maps directly onto a clean broker ACL model. Each publisher role is restricted to writing only within its own namespace: apparatus credentials permit publishing only to `openpiste/+/apparatus/#`; software credentials only to `openpiste/+/software/#`; remote credentials only to `openpiste/+/remote/#`. All authenticated clients may subscribe to `openpiste/#`. This prevents a misconfigured or compromised remote control from publishing score corrections, and prevents software from spoofing apparatus connection state.
+**Publisher-scoped access control.** The topic structure maps directly onto a clean broker ACL model. For legacy topics, publisher-role filters are `openpiste/+/apparatus/#`, `openpiste/+/software/#`, and `openpiste/+/remote/#`. For club-namespaced topics, they are `openpiste/+/+/apparatus/#`, `openpiste/+/+/software/#`, and `openpiste/+/+/remote/#`. Broker ACLs should grant only the selected layout and authorized club/piste where practical. All authenticated clients may subscribe to `openpiste/#` when their role requires it. This prevents a misconfigured or compromised remote control from publishing score corrections, and prevents software from spoofing apparatus connection state.
 
 **Credential deployment.** For a club setup with a handful of devices, static credentials configured per device are acceptable. For a competition with many pistes and devices, a more automated credential management approach is needed. The operational burden of certificate and credential deployment at scale is a significant consideration and will influence the final recommendation.
 

@@ -7,6 +7,8 @@
 // #define LOG_LOCAL_LEVEL ESP_LOG_INFO
 
 #include "Opp2Handler.h"
+#include "MqttCloudConfig.h"
+#include "MqttTopicConfig.h"
 #include "AbsoluteTime.h"
 #include "CyranoHandler.h"
 #include "EFP1Message.h"
@@ -23,12 +25,12 @@ extern AtlasAsyncMqttClient &mqttClient; // Shared MQTT client singleton
 
 // Queue item for m_MqttPublishQueue -- fixed-size, no dynamic allocation,
 // matching this codebase's general no-heap-in-hot-paths convention. Sized
-// to match the topicBuf[64]/payloadBuf[160] locals already used at each
+// to match the topicBuf[96]/payloadBuf[160] locals already used at each
 // NEXT/PREV/END call site.
 struct MqttPublishRequest {
   uint8_t qos;
   bool retain;
-  char topic[64];
+  char topic[96];
   char payload[160];
 };
 
@@ -39,6 +41,14 @@ static bool s_bFirstConnect = true; // false after first connect completes
 static bool s_bBootRecoveryActive =
     false; // true during the 1000ms recovery window
 static uint32_t s_BootRecoveryStartMs = 0; // millis() when the window opened
+
+static bool BuildApparatusTopic(const char *legacyPiste,
+                                OPP2::MessageType messageType, char *output,
+                                size_t outputSize) {
+  const char *type = OPP2::messageTypeToString(messageType);
+  return type && MqttTopicConfig::build(legacyPiste, "apparatus", type, output,
+                                        outputSize);
+}
 
 // ── Constructor / Destructor ────────────────────────────────────────────────
 
@@ -129,7 +139,9 @@ void Opp2Handler::Begin() {
 
   // ── Start NTP time service (now owned by Opp2Handler) ────────────────
   ESP_LOGI(OPP2_TAG, "[OPP2] Starting AbsoluteTime (NTP client)");
-  AbsoluteTime::getInstance().begin(mdnsName, 10, mqttBroker.c_str());
+  AbsoluteTime::getInstance().begin(
+      MqttCloudConfig::isActive() ? "pool.ntp.org" : mdnsName,
+      10, mqttBroker.c_str());
 
   // ── Register MQTT callbacks (Opp2Handler becomes message router) ─────
   ESP_LOGI(OPP2_TAG, "[OPP2] Registering MQTT callbacks");
@@ -153,16 +165,17 @@ void Opp2Handler::Begin() {
 
   // Build LWT topic
   char lwtTopic[128];
-  OPP2::TopicParser::buildFrom(m_State.piste_id, OPP2::Publisher::APPARATUS,
-                               OPP2::MessageType::CONNECTION, lwtTopic,
-                               sizeof(lwtTopic));
+  BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::CONNECTION,
+                      lwtTopic, sizeof(lwtTopic));
 
   // Set OPP2 LWT (primary protocol)
   mqttClient.setWill(lwtTopic, lwtPayload, 1, true);
 
   ESP_LOGI(OPP2_TAG, "[OPP2] Initialized for piste: %s", m_State.piste_id);
-  ESP_LOGI(OPP2_TAG, "[OPP2] Topics: openpiste/%s/apparatus/*",
-           m_State.piste_id);
+  ESP_LOGI(OPP2_TAG, "[OPP2] Topic layout: %s",
+           MqttTopicConfig::usesClubFormat()
+               ? "openpiste/{club}/{piste}/{publisher}/{type}"
+               : "openpiste/{piste_id}/{publisher}/{type}");
   ESP_LOGI(OPP2_TAG, "[OPP2] LWT configured: %s", lwtTopic);
 
   // ── Setup OPP2 Message Dispatcher ─────────────────────────────────────
@@ -277,17 +290,17 @@ void Opp2Handler::OnMqttConnectStatic(bool sessionPresent) {
 
   // Subscribe to OPP2 control topics
   Opp2Handler &handler = Opp2Handler::getInstance();
-  char topicBuf[64];
+  char topicBuf[96];
 
   ESP_LOGI(OPP2_TAG, "[OPP2] Current piste_id: '%s'", handler.m_State.piste_id);
 
-  snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/software/#",
-           handler.m_State.piste_id);
+  MqttTopicConfig::build(handler.m_State.piste_id, "software", "#",
+                         topicBuf, sizeof(topicBuf));
   mqttClient.subscribe(topicBuf, 1);
   ESP_LOGI(OPP2_TAG, "[OPP2] *** SUBSCRIBING TO: %s ***", topicBuf);
 
-  snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/remote/#",
-           handler.m_State.piste_id);
+  MqttTopicConfig::build(handler.m_State.piste_id, "remote", "#", topicBuf,
+                         sizeof(topicBuf));
   mqttClient.subscribe(topicBuf, 1);
   ESP_LOGI(OPP2_TAG, "[OPP2] *** SUBSCRIBING TO: %s ***", topicBuf);
 
@@ -322,6 +335,14 @@ void Opp2Handler::OnMqttMessageStatic(const char *topic, const char *payload,
     // below.
     if (strstr(topic, "/_provision/response/") != nullptr) {
       TierAProvisioning::getInstance().HandleResponse(payload, length);
+      return;
+    }
+
+    char normalizedTopic[96];
+    if (!MqttTopicConfig::normalizeIncoming(topic, normalizedTopic,
+                                            sizeof(normalizedTopic))) {
+      ESP_LOGW(OPP2_TAG, "[MQTT] Ignoring topic outside selected piste path: %s",
+               topic);
       return;
     }
 
@@ -401,8 +422,7 @@ bool Opp2Handler::isProtocolAllowed(InputProtocol source) {
 
 void Opp2Handler::BuildTopic(OPP2::MessageType msgType, char *topicBuf,
                              size_t topicBufSize) {
-  OPP2::TopicParser::buildFrom(m_State.piste_id, OPP2::Publisher::APPARATUS,
-                               msgType, topicBuf, topicBufSize);
+  BuildApparatusTopic(m_State.piste_id, msgType, topicBuf, topicBufSize);
 }
 
 OPP2::Timestamp Opp2Handler::CreateTimestamp() {
@@ -447,7 +467,7 @@ void Opp2Handler::PublishConnection(bool online) {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::CONNECTION, topicBuf, sizeof(topicBuf));
@@ -476,7 +496,7 @@ void Opp2Handler::PublishApparatusState() {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::APPARATUS_STATE, topicBuf, sizeof(topicBuf));
@@ -510,7 +530,7 @@ void Opp2Handler::PublishLights() {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::LIGHTS, topicBuf, sizeof(topicBuf));
@@ -541,7 +561,7 @@ void Opp2Handler::PublishClock() {
   }
 
   char payloadBuf[512];
-  char topicBuf[64];
+  char topicBuf[96];
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::CLOCK, topicBuf, sizeof(topicBuf));
@@ -568,7 +588,7 @@ void Opp2Handler::PublishScore() {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::SCORE, topicBuf, sizeof(topicBuf));
@@ -595,7 +615,7 @@ void Opp2Handler::PublishFencers() {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::FENCERS, topicBuf, sizeof(topicBuf));
@@ -627,7 +647,7 @@ void Opp2Handler::PublishMatch() {
            static_cast<int>(snap.phase_type), snap.round);
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::SerializeError err =
       OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
@@ -670,7 +690,7 @@ void Opp2Handler::PublishUW2F() {
   }
 
   char payloadBuf[512] = {0};
-  char topicBuf[64] = {0};
+  char topicBuf[96] = {0};
 
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::UW2F, topicBuf, sizeof(topicBuf));
@@ -692,7 +712,7 @@ void Opp2Handler::PublishBladeContact(bool active) {
   msg.ts = CreateTimestamp();
 
   char payloadBuf[96];
-  char topicBuf[64];
+  char topicBuf[96];
   OPP2::Serializer::serialize(msg, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::BLADE_CONTACT, topicBuf, sizeof(topicBuf));
   mqttClient.publish(topicBuf, 0, false, payloadBuf); // QoS 0, not retained
@@ -877,7 +897,7 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
       ctrl.ts = CreateTimestamp();
       ctrl.command = OPP2::Command::NEXT;
       char payloadBuf[160];
-      char topicBuf[64];
+      char topicBuf[96];
       OPP2::Serializer::serialize(ctrl, payloadBuf, sizeof(payloadBuf));
       BuildTopic(OPP2::MessageType::CONTROL, topicBuf, sizeof(topicBuf));
       EnqueueControlPublish(topicBuf, 1, false, payloadBuf);
@@ -895,7 +915,7 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
       ctrl.ts = CreateTimestamp();
       ctrl.command = OPP2::Command::PREV;
       char payloadBuf[160];
-      char topicBuf[64];
+      char topicBuf[96];
       OPP2::Serializer::serialize(ctrl, payloadBuf, sizeof(payloadBuf));
       BuildTopic(OPP2::MessageType::CONTROL, topicBuf, sizeof(topicBuf));
       EnqueueControlPublish(topicBuf, 1, false, payloadBuf);
@@ -944,7 +964,7 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
       ctrl.ts = CreateTimestamp();
       ctrl.command = OPP2::Command::END;
       char payloadBuf[160];
-      char topicBuf[64];
+      char topicBuf[96];
       OPP2::Serializer::serialize(ctrl, payloadBuf, sizeof(payloadBuf));
       BuildTopic(OPP2::MessageType::CONTROL, topicBuf, sizeof(topicBuf));
       EnqueueControlPublish(topicBuf, 1, false, payloadBuf);
@@ -966,8 +986,15 @@ void Opp2Handler::ProcessIncomingMessage(const char *topic, const char *payload,
   ESP_LOGI(OPP2_TAG, "[OPP2] Received MQTT message on topic: %s (%u bytes)",
            topic, length);
 
-  // Use the OPP2 Dispatcher to parse, deserialize, and route the message
-  OPP2::DispatchResult result = m_Dispatcher.dispatch(topic, payload, length);
+  char normalizedTopic[96];
+  if (!MqttTopicConfig::normalizeIncoming(topic, normalizedTopic,
+                                          sizeof(normalizedTopic))) {
+    ESP_LOGW(OPP2_TAG, "[OPP2] Topic does not match configured format: %s",
+             topic);
+    return;
+  }
+  OPP2::DispatchResult result =
+      m_Dispatcher.dispatch(normalizedTopic, payload, length);
 
   switch (result) {
   case OPP2::DispatchResult::OK:
@@ -1006,8 +1033,15 @@ void Opp2Handler::ProcessBootRecovery(const char *topic, const char *payload,
   // acceptable: restored display state gives the referee a reference; a spare
   // unit or manual referee action handles the rest.
 
+  char normalizedTopic[96];
+  if (!MqttTopicConfig::normalizeIncoming(topic, normalizedTopic,
+                                          sizeof(normalizedTopic))) {
+    ESP_LOGW(OPP2_TAG, "[Boot] Topic does not match configured format: %s",
+             topic);
+    return;
+  }
   OPP2::Topic parsedTopic;
-  if (!OPP2::TopicParser::parse(topic, parsedTopic)) {
+  if (!OPP2::TopicParser::parse(normalizedTopic, parsedTopic)) {
     ESP_LOGW(OPP2_TAG, "[Boot] Unparseable topic: %s", topic);
     return;
   }
@@ -1648,26 +1682,30 @@ void Opp2Handler::CheckConnection() {
   // Tier A (docs/level2.md §30.5): if a certificate was granted since the last
   // tick, this is the safe place (main loop task, not the MQTT client's own
   // task) to actually stop/reconnect the client onto mTLS. No-op most ticks.
-  TierAProvisioning::getInstance().ApplyReconnectIfPending();
+  if (!MqttCloudConfig::isActive())
+    TierAProvisioning::getInstance().ApplyReconnectIfPending();
 
   // ── Start MQTT connection (now owned by Opp2Handler) ─────────────────
   if (!mqttClient.isConnected() && !m_bConnectionAttempted) {
+    if (MqttCloudConfig::isActive() && !MqttCloudConfig::isUsable()) {
+      Serial.println("Cloud MQTT configuration invalid; use mqtt setup or mqtt local.");
+      m_bConnectionAttempted = true;
+      return;
+    }
     // Tier A (docs/level2.md §30.5): if this device already holds a granted
     // certificate, switch to mTLS on 8883 before connecting. A
     // never-provisioned device has nothing stored, so this is a no-op and boot
     // proceeds exactly as before (anonymous, whatever port/credentials
     // CyranoHandler::Begin() set).
-    if (TierAProvisioning::getInstance().HasCertificate()) {
+    if (!MqttCloudConfig::isActive() &&
+      TierAProvisioning::getInstance().HasCertificate()) {
       ESP_LOGI(OPP2_TAG,
                "[OPP2] Tier A certificate present — connecting via mTLS");
       TierAProvisioning::getInstance().LoadStoredCertsIntoClient();
     }
 
     ESP_LOGI(OPP2_TAG, "[OPP2] *** Starting MQTT connection to broker ***");
-    ESP_LOGI(OPP2_TAG,
-             "[OPP2] *** Will subscribe to openpiste/%s/software and "
-             "openpiste/%s/remote ***",
-             m_State.piste_id, m_State.piste_id);
+    ESP_LOGI(OPP2_TAG, "[OPP2] Connecting with selected MQTT topic layout");
     mqttClient.begin();
     m_bConnectionAttempted = true;
   }
@@ -1682,27 +1720,28 @@ void Opp2Handler::CheckConnection() {
       // closes.
       s_bBootRecoveryActive = true;
       s_BootRecoveryStartMs = millis();
-      char topicBuf[80];
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/score",
-               m_State.piste_id);
+      char topicBuf[96];
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::SCORE, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/lights",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::LIGHTS, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/state",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id,
+              OPP2::MessageType::APPARATUS_STATE, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/clock",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::CLOCK, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 0);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/uw2f",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::UW2F, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/fencers",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::FENCERS,
+              topicBuf, sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
-      snprintf(topicBuf, sizeof(topicBuf), "openpiste/%s/apparatus/match",
-               m_State.piste_id);
+      BuildApparatusTopic(m_State.piste_id, OPP2::MessageType::MATCH, topicBuf,
+              sizeof(topicBuf));
       mqttClient.subscribe(topicBuf, 1);
       ESP_LOGI(OPP2_TAG, "[OPP2] Boot recovery: subscribed to retained "
                          "apparatus topics, holding 1000ms");
