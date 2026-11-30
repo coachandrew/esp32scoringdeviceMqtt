@@ -8,6 +8,10 @@
 #include "Singleton.h"
 #include "SubjectObserverTemplate.h"
 #include "UW2FTimer.h"
+#include "ClockStartGate.h"
+#include "ClockControlLock.h"
+#include "ClockControlProtocol.h"
+#include <freertos/queue.h>
 
 enum Priority_t { NO_PRIO, PRIO_LEFT, PRIO_RIGHT };
 enum TimerState_t {
@@ -35,6 +39,34 @@ public:
 
   // void StateChanged () {notify();}
   void DoStateMachineTick();
+  using RemoteClockCommand = ClockControlProtocol::Command;
+  struct StartReport {
+    char bootId[33];
+    char token[33];
+    bool armed;
+    uint32_t ttlMs;
+    uint32_t revision;
+  };
+  struct PriorityReport {
+    StartReport availability;
+    char priority;
+  };
+  bool QueueClockCommand(RemoteClockCommand command, const char *bootId,
+                         const char *token, uint8_t periods = 0);
+  void ProcessClockCommands();
+  void EnableClockControl() {
+    __atomic_store_n(&m_ClockControlReady, true, __ATOMIC_SEQ_CST);
+  }
+  void GetStartReport(StartReport &report);
+  void MarkStartReported(uint32_t revision);
+  void GetPriorityReport(PriorityReport &report);
+  void MarkPriorityReported(uint32_t revision);
+  void InvalidatePriorityToken();
+  const char *GetClockBootId() const { return m_ClockBootId; }
+  void InvalidateClockStart();
+  SemaphoreHandle_t ClockMutex() const { return m_ClockMutex; }
+  bool IsClockRunning() { return m_Timer.IsRunning(); }
+  bool IsUIUnlocked() { return m_UI_State == UNLOCKED; }
   void update(MultiWeaponSensor *subject, uint32_t eventtype);
   //       void update (BlynkIOHandler *subject, uint32_t eventtype);
   void update(UDPIOHandler *subject, uint32_t eventtype);
@@ -43,6 +75,15 @@ public:
   void TransmitFullStateToDisplay(class RepeaterSender *TheRepeater);
   void StateChanged(uint32_t eventtype) {
     uint32_t mainType = eventtype & MAIN_TYPE_MASK;
+    if (mainType == EVENT_TIMER_STATE || mainType == EVENT_ROUND ||
+        mainType == EVENT_WEAPON)
+      InvalidateClockStart();
+    if (mainType == EVENT_SCORE_LEFT || mainType == EVENT_SCORE_RIGHT ||
+        mainType == EVENT_PRIO || mainType == EVENT_YELLOW_CARD_LEFT ||
+        mainType == EVENT_YELLOW_CARD_RIGHT || mainType == EVENT_RED_CARD_LEFT ||
+        mainType == EVENT_RED_CARD_RIGHT || mainType == EVENT_BLACK_CARD_LEFT ||
+        mainType == EVENT_BLACK_CARD_RIGHT || mainType == EVENT_P_CARD)
+      InvalidatePriorityToken();
     if (m_StudentCounterMode &&
         (mainType == EVENT_SCORE_LEFT || mainType == EVENT_SCORE_RIGHT))
       return;
@@ -72,7 +113,9 @@ public:
    * \param val New value to set
    */
   void SetPriority(Priority_t val) {
+    ClockControlLock lock(m_ClockMutex);
     if (val != m_Priority) {
+      InvalidatePriorityToken();
       m_Priority = val;
       m_StateChanged = true;
     }
@@ -137,7 +180,9 @@ public:
    * \param val New value to set
    */
   void SetTimerstate(TimerState_t val) {
+    ClockControlLock lock(m_ClockMutex);
     if (val != m_Timerstate) {
+      InvalidateClockStart();
       m_Timerstate = val;
       m_StateChanged = true;
     }
@@ -185,6 +230,7 @@ public:
   }
   void SetMachineLights(uint32_t val) {
     if (val != m_Lights) {
+      __atomic_add_fetch(&m_ClockLightRevision, 1U, __ATOMIC_SEQ_CST);
       m_Lights = val;
       m_LightsChanged = true;
     }
@@ -195,6 +241,8 @@ public:
   }
   void ResetAll();
   void SetClockFromMs(uint32_t time_ms) {
+    ClockControlLock lock(m_ClockMutex);
+    InvalidateClockStart();
     m_Timer.SetMinutes(time_ms / 60000);
     m_Timer.SetSeconds((time_ms % 60000) / 1000);
   }
@@ -229,6 +277,29 @@ private:
   void ProcessUW2FUndo();
 
   // private member variables
+  struct QueuedClockCommand {
+    RemoteClockCommand command;
+    char bootId[33];
+    char token[33];
+    uint8_t periods;
+  };
+  bool CanStartRemotely();
+  void RefreshClockStart();
+  bool CanChangePriority();
+  void RefreshPriorityToken();
+  SemaphoreHandle_t m_ClockMutex = nullptr;
+  QueueHandle_t m_ClockCommands = nullptr;
+  ClockStartGate m_StartGate;
+  ClockStartGate m_PriorityGate;
+  uint32_t m_PriorityRevision = 0;
+  bool m_PriorityDisarmPending = true;
+  char m_ClockBootId[33] = {};
+  uint32_t m_StartRevision = 0;
+  uint32_t m_StartLightRevision = 0;
+  uint32_t m_ClockLightRevision = 0;
+  bool m_RemoteHaltPending = false;
+  bool m_StartDisarmPending = true;
+  bool m_ClockControlReady = false;
   bool m_StateChanged;
   Priority_t m_Priority;  //!< Member variable "m_Priority"
   int m_YellowCardLeft;   //!< Member variable "m_YellowCardLeft"

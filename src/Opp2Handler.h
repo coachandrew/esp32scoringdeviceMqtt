@@ -116,6 +116,10 @@ public:
    * @return Copy of OPP2::SystemState
    */
   OPP2::SystemState getStateCopy();
+  OPP2::ApparatusState getClockBoutState();
+  void BeginRemoteBout();
+  void PublishStartAvailability();
+  void PublishPriorityAvailability();
 
   /**
    * Get piste ID without copying entire state (stack-efficient).
@@ -200,7 +204,7 @@ public:
    * Bypasses all guards - internal events are authoritative.
    * Thread-safe with mutex protection.
    */
-  void updateMatchInternal(const OPP2::Match &match);
+  void updateMatchInternal(const OPP2::Match &match, bool forcePublish = false);
 
   /**
    * Update UW2F (passivity timer) from internal events (FSM).
@@ -282,7 +286,7 @@ public:
    * openpiste/* → Opp2Handler::ProcessIncomingMessage
    */
   static void OnMqttMessageStatic(const char *topic, const char *payload,
-                                  unsigned int length);
+                                  unsigned int length, bool retained);
 
 protected:
   friend class SingletonMixin<Opp2Handler>;
@@ -432,7 +436,9 @@ private:
   /**
    * Generate next sequence number (QoS 1 messages only).
    */
-  uint32_t NextSeq() { return ++m_SeqCounter; }
+  uint32_t NextSeq() {
+    return __atomic_add_fetch(&m_SeqCounter, 1U, __ATOMIC_RELAXED);
+  }
 
   /**
    * Build an OPP2 topic for the given message type.

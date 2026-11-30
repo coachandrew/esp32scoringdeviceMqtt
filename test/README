@@ -9,3 +9,59 @@ in the development cycle.
 
 More information about PlatformIO Unit Testing:
 - https://docs.platformio.org/en/latest/advanced/unit-testing/index.html
+
+MQTT clock-control validation (2026-11-30)
+-----------------------------------------
+
+Build the FSM, not the wireless-game project:
+	py -m platformio run -d E:\piet\esp32scoringdeviceMqtt-student-counter -e esp32dev
+
+In a Visual Studio developer shell, from the FSM directory:
+	cl /nologo /EHsc /I src /I .pio\libdeps\esp32dev\ArduinoJson@6.21.6\src test\host_mqtt_broker\test_clock_start.cpp /Fo:%TEMP%\fsm_start.obj /Fe:%TEMP%\fsm_start.exe
+	%TEMP%\fsm_start.exe
+
+Expected host result:
+	PASS: token replay/expiry/rollover, command decoding, complete start/clock/state JSON
+	PASS: period-count decoding/guards and complete match JSON
+	software END cases are asserted in test_clock_start.cpp
+
+The tests execute the same eligibility predicate, token gate, JSON decoder, and
+JSON encoders as production code. Coverage includes each start guard, expired
+and consumed tokens, wrong boot/token, monotonic rollover, retained commands,
+malformed commands, maximum-width seq/ts/time values, and all report fields.
+Existing host_mqtt_broker tests and host_auto_epee static assertions also apply.
+Period-count tests cover explicit 1/2/3/9 assignments, retained deliveries,
+missing/malformed/unsupported values, running/locked/Ending guards, and preservation
+of all existing match fields when adding the period total.
+Priority tests cover decoding, retained rejection, H/P eligibility predicates,
+draw/clear guards, distinct start/priority tokens, expiry/replay, and all priority
+report JSON fields. They do not execute the FreeRTOS event path.
+Software END tests cover command decoding, retained delivery rejection, and the
+H/P + stopped + unlocked predicate. The handler queues the event and rechecks the
+canonical state and FSM timer in the UI event task; host tests do not emulate the
+FreeRTOS queue or concurrent hardware event timing.
+
+Outstanding hardware gates (not established by desktop tests or compilation):
+- Worst-case start/clock/state serialization completeness on real ESP32.
+- BEGIN W->H, fresh start H->F, locked HALT, W/E-preserving HALT.
+- Local hit/stop/time-zero before a queued/replayed start; no clock restart.
+- Match/reset/clock-correction invalidation and locked/zero/ended rejection.
+- Five-second live heartbeat, 30-second rotation, queue saturation, reconnect,
+	reboot boot-ID change, and normal local UI/Auto Epee/UDP responsiveness.
+- Period assignment to 1/2/3/9 resets only current period to 1, leaves score/cards/
+	clock untouched, invalidates the start token, and publishes the correct total.
+- Physical/web format cycling continues to work and reports periods; changing
+	between 2 and 3 reports even when the remaining match metadata is unchanged.
+- Software END from H/P while stopped and unlocked publishes E and apparatus END;
+	verify the app's subsequent ACK reaches W and only clears fencer/match identity.
+- Reject software END in W/F/E, while locked, while running, or when delivered
+	retained; duplicate END in E is a no-op. Confirm physical/web END remains unchanged.
+- Verify local END finalizes overtime once, publishes END, and remains compatible
+	with Cyrano ACK/NAK behavior.
+- On hardware, verify complete worst-case priority JSON, heartbeat/reconnect,
+	H/P and locked/running guards, independent token replay and expiry, score/card/
+	bout invalidation, and external priority correction through to overtime logic.
+
+No device was flashed as part of these software checks. Keep app Start disabled
+until the on-device gates pass. Existing flash-size mismatch warnings and the
+post-build merged-image skip remain; PlatformIO produces firmware.bin normally.

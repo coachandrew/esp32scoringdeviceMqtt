@@ -275,6 +275,7 @@ openpiste/+/apparatus/connection      # connection status from all pistes
 | `score` | software | 1 | **No** | At match initialisation or manual correction |
 | `connection` | apparatus | 1 | Yes | On connection or disconnection (including LWT) |
 | `state` | apparatus | 1 | Yes | On apparatus state change |
+| `start` | apparatus | 1 | Yes | On clock-start eligibility/token change; every 5 s while armed |
 | `fencers` | software | 1 | No | On fencer, coach, or referee identity change |
 | `match` | software | 1 | No | On match or competition metadata change |
 | `uw2f` | apparatus | 1 | Yes | On UW2F timer or P-card change |
@@ -572,7 +573,7 @@ The following transitions are the only valid ones. An apparatus MUST NOT publish
 
 | From | Event | To |
 |------|-------|----|
-| `W` | BEGIN button | `H` |
+| `W` | BEGIN button or authorized software BEGIN | `H` |
 | `H` | Timer started | `F` |
 | `F` | Timer stopped | `H` |
 | `H` / `F` / `P` | END button | `E` |
@@ -935,7 +936,7 @@ Published when a control event occurs. This topic is bidirectional — it carrie
 |---------|-----------|-------------|
 | `"NEXT"` | apparatus | Request next match or round |
 | `"PREV"` | apparatus | Request previous match or round |
-| `"END"` | apparatus | Signal end of match or round, awaiting ACK |
+| `"END"` | apparatus; software input extension | Signal end of match or round, awaiting ACK |
 | `"MEDICAL"` | apparatus | Medical timeout granted; `side` and `duration` required |
 | `"RESERVE"` | apparatus | Reserve fencer introduction; `side` required |
 | `"VIDEO_REVIEW_REQUEST"` | apparatus | Fencer requests video review; `side` required |
@@ -943,12 +944,199 @@ Published when a control event occurs. This topic is bidirectional — it carrie
 | `"NAK"` | software | Reject end of match or round |
 | `"VIDEO_REVIEW_GRANTED"` | software | Video review call granted; `side` required |
 | `"VIDEO_REVIEW_DENIED"` | software | Video review call denied; `side` required |
-| `"BEGIN"` | remote | Start the bout |
-| `"HALT"` | remote | Call halt |
+| `"BEGIN"` | remote or software | Begin the bout (W to H), leaving the clock stopped |
+| `"CLOCK_START"` | software | Start the clock with the current one-use start token |
+| `"SET_PERIOD_COUNT"` | software | Select 1, 2, 3, or 9 periods; see Section 19.2 |
+| `"PRIO_DRAW"` | software | Draw priority using a one-use priority token; see Section 19.4 |
+| `"PRIO_CLEAR"` | software | Clear priority using a one-use priority token; see Section 19.4 |
+| `"HALT"` | remote or software | Call halt; software HALT explicitly stops clock and UW2F |
 | `"RESET"` | remote | Reset the apparatus |
 | `"VALIDATE"` | remote | Confirm end of match |
 
 Additional command values may be defined in future revisions without a protocol version change.
+
+### 19.1 Software clock control extension
+
+The ESP32 implements `BEGIN`, `CLOCK_START`, and `HALT` from the `software`
+publisher through a bounded queue drained by the FSM task. The bundled generic
+OPP2 library is unchanged; the apparatus handles this extension before its
+generic dispatcher. The existing remote-publisher command stubs are not enabled
+by this extension. Software RESET, card synchronization changes, SYNC, and
+command-result acknowledgments are outside this extension.
+
+Software control messages use QoS 1, non-retained, and the common `protocol`,
+`version`, `seq`, and `ts` fields. Retained software control deliveries are
+rejected. Only the `software/control` path accepts the new clock commands.
+`BEGIN` is accepted only in W with the clock stopped; it unlocks the apparatus
+and moves W to H without starting time. The app must observe H and start
+availability before sending `CLOCK_START`. `HALT` needs no token, stops the clock
+and UW2F even while UI-locked, does not unlock, and preserves W and E. HALT is
+serviced ahead of queued starts so queue saturation cannot discard it.
+
+The apparatus publishes `apparatus/start` under the selected topic layout,
+QoS 1, retained:
+
+```json
+{
+  "protocol": "OPP2",
+  "version": "1.0",
+  "seq": 51,
+  "ts": 1715539200456,
+  "boot_id": "0123456789abcdef0123456789abcdef",
+  "token": "abcdef0123456789abcdef0123456789",
+  "armed": true,
+  "ttl_ms": 30000
+}
+```
+
+`boot_id` is a random 128-bit value generated per reboot. `token` is an
+independent random 128-bit value. Both use exactly 32 lowercase hexadecimal
+characters, never JSON integers. Token lifetime is 30,000 ms on the apparatus's
+monotonic clock. Every armed heartbeat (approximately every 5,000 ms) carries the
+same token and decreasing remaining `ttl_ms`; publishing does not extend its
+life. Expiry rotates the token while still eligible. Disarmed reports have
+`armed:false`, `ttl_ms:0`, and an empty token. Reconnect republishes current
+availability, never a renewed lifetime for an old token.
+
+`CLOCK_START` echoes `boot_id` and `token` alongside its common control fields.
+At execution, the FSM checks H, UI unlocked, positive time, match not internally
+ended, no displayed hit lights, no pending HALT, matching boot/token, and
+unexpired validity. It consumes the token before starting. Wrong, expired,
+consumed, or ineligible starts have no effect. Repeating start is never a timer
+toggle. `seq` and `ts` alone are not the freshness mechanism.
+
+Hits/light transitions, local or software stops, reset, local input changes,
+time corrections, match changes, and leaving eligible H invalidate availability.
+The apparatus reports disarmed availability before issuing a replacement token.
+Local hit detection, local stop, and time-zero behavior remain authoritative;
+cloud control is not a real-time safety channel.
+
+`apparatus/clock` and `apparatus/state` additionally carry this reboot's `boot_id`.
+Clock remains QoS 0 with no sequence field; state remains QoS 1. Software clock
+corrections require `running:false` and an already stopped clock, and never
+start the FSM timer.
+
+The app enables Start only with online connection status, a live (not retained
+replay) armed start report received within 10 seconds, a matching boot ID from
+other apparatus reports, and remaining token lifetime above zero. Disable when
+either remaining validity or the 10-second heartbeat window expires. After an
+app disconnect or boot change, discard cached eligibility and require fresh
+live reports. MQTT 3.1.1 uses the delivery retain flag; MQTT 5 subscribers must
+leave Retain As Published disabled for this interpretation. This is practical
+liveness evidence, not proof against delayed network delivery; the FSM's checks
+are authoritative. Feedback confirms observed clock/state, not command execution.
+There is no new direct rejection response. Broker ACLs and authentication remain
+necessary: a token is freshness protection, not authorization.
+
+---
+
+### 19.2 Software period-count extension
+
+This apparatus-specific OPP2 extension uses OPRCP's `SETTINGS PERIOD_COUNT`
+as its semantic reference. It is not an implementation of the OPRCP MQTT
+transport or its remote-pairing protocol.
+
+Publish to `software/control` in the selected topic layout, QoS 1, not retained:
+
+```json
+{
+  "protocol": "OPP2",
+  "version": "1.0",
+  "seq": 52,
+  "ts": 1715539200456,
+  "command": "SET_PERIOD_COUNT",
+  "periods": 3
+}
+```
+
+`periods` is an integer and must be exactly 1, 2, 3, or 9. Missing values,
+strings, fractions, and other numbers are rejected. The FSM rechecks eligibility
+when draining its existing command queue: clock stopped, UI unlocked, and bout
+not Ending. Boot recovery is also ineligible. A rejected request leaves the
+format unchanged and has no direct acknowledgment.
+
+An accepted request sets the total number of periods and sets the current
+period to 1. It does not reset scores, cards, priority, clock time, or bout
+state. Any start token is invalidated. Two periods may be explicitly selected
+regardless of the Small DE setting, which controls only the local cycle sequence.
+
+`apparatus/match` now reports the numeric `periods` field alongside `round`.
+It remains QoS 1, retained, and uses the existing OPP2 common fields and topic
+layout. This total comes from the FSM, including after physical/web format
+changes and reconnect. The existing round observer also derives `type` and
+`phase_type` from the total as before (1: individual/pool; 2 or 3: individual/DE;
+9: team/DE). `software/match.round` still means current period, not total;
+`software/match.periods` is not a supported setter.
+
+The app should use explicit choices, not repeated cycle commands, wait for a
+fresh `apparatus/match` with `round:1` and the requested `periods`, and report
+"not confirmed" on timeout rather than claiming rejection. Repeated assignments
+set the same format; they do not advance a cycle. Do not retry an old assignment
+later after fencing has progressed. Await a fresh start token before starting
+the clock after changing format. Older firmware without `periods` does not
+provide confirmation of this extension. Existing software BEGIN/CLOCK_START/HALT
+semantics and the physical/web format control are unchanged.
+
+### 19.3 Software END extension
+
+The software MAY publish `{"command":"END"}` to `software/control` as a
+request to end the current bout. This is an additive apparatus extension to the
+defined apparatus-published END command; the scoring apparatus remains the
+authority for accepting it. Software END is QoS 1, non-retained, and uses the
+common control fields.
+
+The apparatus accepts software END only when the bout state is H or P, the FSM
+clock is stopped, and the UI is unlocked. It rechecks these guards when handling
+the queued event. END in W, F, or E, while locked, or while the clock is running
+has no effect. A duplicate in E is a no-op. On acceptance, the apparatus
+finalizes any overtime result, transitions to E, publishes `apparatus/state`,
+and publishes the normal `apparatus/control` END event. It does not transition
+directly to W. Software sends ACK only after recording the result; the existing
+E-to-W ACK path then clears fencer/match identity but preserves score, cards,
+clock, and period format. RESET and VALIDATE semantics are unchanged.
+
+---
+
+### 19.4 Software priority extension
+
+The apparatus publishes `apparatus/priority` in its selected topic layout at
+QoS 1, retained. It reports `protocol`, `version`, `seq`, `ts`, `boot_id`,
+`token`, `armed`, `ttl_ms`, and `priority` (`N`, `L`, or `R`):
+
+```json
+{"protocol":"OPP2","version":"1.0","seq":20,"ts":1715539200456,
+ "boot_id":"0123456789abcdef0123456789abcdef",
+ "token":"abcdef0123456789abcdef0123456789",
+ "armed":true,"ttl_ms":25000,"priority":"N"}
+```
+
+This is a separate random 128-bit token, encoded as 32 lowercase hexadecimal
+characters. It is not interchangeable with the clock-start token. Its lifetime
+is 30 seconds from issuance on the device's monotonic clock. While armed the
+apparatus republishes approximately every 5 seconds with decreasing `ttl_ms`;
+it also republishes its current availability on MQTT reconnect. Disarmed
+reports use an empty token and zero TTL. A token can only be armed when the
+bout is H or P, the clock is stopped, and the UI is unlocked; unlike the start
+token, it does not require positive clock time or cleared hit lights.
+
+`software/control` accepts `PRIO_DRAW` or `PRIO_CLEAR` at QoS 1, non-retained,
+with the common OPP2 control fields and the current priority report's `boot_id`
+and `token`. At execution the FSM rechecks eligibility and consumes the token
+under its clock-control lock. DRAW is accepted only with no priority and picks
+left or right; CLEAR is accepted only when priority exists. A mismatched,
+expired, used, or ineligible token has no effect. Successful changes are
+published through `apparatus/score`; no command-result message is provided.
+
+The priority token is invalidated on use, score/card/priority changes, bout or
+match changes, timer/UI changes, and reboot. The apparatus reports disarmed
+availability before issuing a new token. Software score corrections synchronize
+valid `priority` values to the FSM as well as canonical state. Applications
+must discard eligibility on disconnect or boot change, accept only live
+`apparatus/priority` reports from the current boot within 10 seconds, respect
+the remaining TTL, and require a different token after an action. A fresh live
+`apparatus/score` confirms observed priority, not the execution of a particular
+command; use 'Not confirmed' on timeout. A token is not authentication: broker
+ACLs are required to authorize the software publisher.
 
 ---
 

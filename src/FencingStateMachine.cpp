@@ -6,6 +6,8 @@
 #include "FlashWriteGuard.h"
 #include "RTOSSettings.h"
 #include "TaskDiagnostics.h"
+#include "Opp2Handler.h"
+#include "esp_system.h"
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include <Preferences.h>
@@ -40,11 +42,19 @@ void StateMachineHandler(void *parameter) {
   while (true) {
     vTaskDelayUntil(&xLastWakeTime, xInterval); // Maintains periodicity
     MyLocalStatemachine.DoStateMachineTick();
+    MyLocalStatemachine.ProcessClockCommands();
     esp_task_wdt_reset();
   }
 }
 
 FencingStateMachine::FencingStateMachine(int hw_timer_nr, int tickPeriod) {
+  m_ClockMutex = xSemaphoreCreateRecursiveMutex();
+  m_ClockCommands = xQueueCreate(8, sizeof(QueuedClockCommand));
+  configASSERT(m_ClockMutex && m_ClockCommands);
+  uint8_t randomBytes[16];
+  esp_fill_random(randomBytes, sizeof(randomBytes));
+  for (size_t index = 0; index < sizeof(randomBytes); ++index)
+    snprintf(m_ClockBootId + index * 2, 3, "%02x", randomBytes[index]);
   // ctor
 
   // Create semaphore to inform us when the timer has fired
@@ -92,6 +102,193 @@ void FencingStateMachine::begin() {
 }
 FencingStateMachine::~FencingStateMachine() {
   // dtor
+}
+
+bool FencingStateMachine::QueueClockCommand(RemoteClockCommand command,
+                                           const char *bootId,
+                                           const char *token, uint8_t periods) {
+  if (command == RemoteClockCommand::HALT) {
+    __atomic_store_n(&m_RemoteHaltPending, true, __ATOMIC_SEQ_CST);
+    return true;
+  }
+  QueuedClockCommand request = {};
+  request.command = command;
+  if (command == RemoteClockCommand::SET_PERIOD_COUNT &&
+      !ClockControlProtocol::isPeriodCount(periods)) return false;
+  request.periods = periods;
+  if (command == RemoteClockCommand::START || command == RemoteClockCommand::PRIO_DRAW ||
+      command == RemoteClockCommand::PRIO_CLEAR) {
+    if (!bootId || !token || strlen(bootId) != 32 || strlen(token) != 32)
+      return false;
+    memcpy(request.bootId, bootId, sizeof(request.bootId));
+    memcpy(request.token, token, sizeof(request.token));
+  }
+  return xQueueSend(m_ClockCommands, &request, 0) == pdTRUE;
+}
+
+void FencingStateMachine::InvalidateClockStart() {
+  ClockControlLock lock(m_ClockMutex);
+  m_StartGate.invalidate();
+  m_StartDisarmPending = true;
+  ++m_StartRevision;
+  InvalidatePriorityToken();
+}
+
+void FencingStateMachine::InvalidatePriorityToken() {
+  ClockControlLock lock(m_ClockMutex);
+  m_PriorityGate.invalidate();
+  m_PriorityDisarmPending = true;
+  ++m_PriorityRevision;
+}
+
+bool FencingStateMachine::CanChangePriority() {
+  const OPP2::ApparatusState state = Opp2Handler::getInstance().getClockBoutState();
+  return ClockControlProtocol::canChangePriority(
+      state == OPP2::ApparatusState::HALT || state == OPP2::ApparatusState::PAUSE,
+      m_Timer.IsRunning(), m_UI_State == UNLOCKED,
+      __atomic_load_n(&m_RemoteHaltPending, __ATOMIC_SEQ_CST));
+}
+
+void FencingStateMachine::RefreshPriorityToken() {
+  if (!CanChangePriority()) {
+    if (m_PriorityGate.armed) InvalidatePriorityToken();
+    return;
+  }
+  if (!m_PriorityDisarmPending && !m_PriorityGate.remaining(millis())) {
+    uint8_t bytes[16];
+    char token[33];
+    esp_fill_random(bytes, sizeof(bytes));
+    for (size_t index = 0; index < sizeof(bytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", bytes[index]);
+    m_PriorityGate.issue(token, millis());
+    ++m_PriorityRevision;
+  }
+}
+
+void FencingStateMachine::GetPriorityReport(PriorityReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.availability.bootId, m_ClockBootId, sizeof(report.availability.bootId));
+  memcpy(report.availability.token, m_PriorityGate.token, sizeof(report.availability.token));
+  report.availability.ttlMs = m_PriorityGate.remaining(millis());
+  report.availability.armed = !m_PriorityDisarmPending && report.availability.ttlMs && CanChangePriority();
+  if (!report.availability.armed) report.availability.ttlMs = 0;
+  report.availability.revision = m_PriorityRevision;
+  report.priority = m_Priority == PRIO_LEFT ? 'L' : m_Priority == PRIO_RIGHT ? 'R' : 'N';
+}
+
+void FencingStateMachine::MarkPriorityReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_PriorityRevision) m_PriorityDisarmPending = false;
+}
+
+bool FencingStateMachine::CanStartRemotely() {
+  return ClockStartGate::eligible(
+      Opp2Handler::getInstance().getClockBoutState() == OPP2::ApparatusState::HALT,
+      m_UI_State == UNLOCKED, m_Timer.IsRunning(), m_Timerstate == MATCH_ENDED,
+      m_Timer.GetMinutes() || m_Timer.GetSeconds() ||
+          (m_Timer.GetHundredths() > 0 && m_Timer.GetHundredths() < 100),
+      m_Lights & (MASK_RED | MASK_GREEN | MASK_WHITE_L | MASK_WHITE_R),
+      __atomic_load_n(&m_RemoteHaltPending, __ATOMIC_SEQ_CST));
+}
+
+void FencingStateMachine::RefreshClockStart() {
+  const uint32_t lightRevision =
+      __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (m_StartLightRevision != lightRevision) {
+    InvalidateClockStart();
+    m_StartLightRevision = lightRevision;
+  }
+  if (!CanStartRemotely()) {
+    if (m_StartGate.armed) InvalidateClockStart();
+    return;
+  }
+  if (!m_StartDisarmPending && !m_StartGate.remaining(millis())) {
+    uint8_t randomBytes[16];
+    char token[33];
+    esp_fill_random(randomBytes, sizeof(randomBytes));
+    for (size_t index = 0; index < sizeof(randomBytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", randomBytes[index]);
+    m_StartGate.issue(token, millis());
+    ++m_StartRevision;
+  }
+}
+
+void FencingStateMachine::GetStartReport(StartReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.bootId, m_ClockBootId, sizeof(report.bootId));
+  memcpy(report.token, m_StartGate.token, sizeof(report.token));
+  report.ttlMs = m_StartGate.remaining(millis());
+  report.armed = !m_StartDisarmPending && report.ttlMs != 0 && CanStartRemotely() &&
+      m_StartLightRevision ==
+          __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (!report.armed) report.ttlMs = 0;
+  report.revision = m_StartRevision;
+}
+
+void FencingStateMachine::MarkStartReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_StartRevision) m_StartDisarmPending = false;
+}
+
+void FencingStateMachine::ProcessClockCommands() {
+  if (!__atomic_load_n(&m_ClockControlReady, __ATOMIC_SEQ_CST)) return;
+  ClockControlLock lock(m_ClockMutex);
+  if (__atomic_exchange_n(&m_RemoteHaltPending, false, __ATOMIC_SEQ_CST)) {
+    InvalidateClockStart();
+    m_Timer.StopTimer();
+    m_UW2FTimer.Stop();
+    StateChanged(EVENT_TIMER_STATE);
+  }
+  QueuedClockCommand request;
+  for (size_t count = 0; count < 8 &&
+       xQueueReceive(m_ClockCommands, &request, 0) == pdTRUE; ++count) {
+    if (request.command == RemoteClockCommand::BEGIN) {
+      if (!m_Timer.IsRunning() &&
+          Opp2Handler::getInstance().getClockBoutState() ==
+              OPP2::ApparatusState::WAITING) {
+        InvalidateClockStart();
+        m_UI_State = UNLOCKED;
+        Opp2Handler::getInstance().BeginRemoteBout();
+      }
+    } else if (request.command == RemoteClockCommand::SET_PERIOD_COUNT) {
+      if (ClockControlProtocol::canSetPeriods(
+              request.periods, m_Timer.IsRunning(), m_UI_State == UNLOCKED,
+              Opp2Handler::getInstance().getClockBoutState() ==
+                  OPP2::ApparatusState::ENDING)) {
+        InvalidateClockStart();
+        m_nrOfRounds = request.periods;
+        m_currentRound = 1;
+        StateChanged(EVENT_ROUND | m_currentRound | m_nrOfRounds << 8);
+      } else {
+        ESP_LOGW(FSM_TAG, "Period count ignored: invalid or ineligible");
+      }
+    } else if (request.command == RemoteClockCommand::PRIO_DRAW ||
+               request.command == RemoteClockCommand::PRIO_CLEAR) {
+      const bool draw = request.command == RemoteClockCommand::PRIO_DRAW;
+        const bool eligible = ClockControlProtocol::canApplyPriority(
+          request.command, CanChangePriority(), m_Priority != NO_PRIO);
+      if (m_PriorityGate.consume(m_ClockBootId, request.bootId, request.token,
+                                 millis(), eligible)) {
+        InvalidateClockStart();
+        m_Priority = draw ? ((esp_random() & 1U) ? PRIO_LEFT : PRIO_RIGHT) : NO_PRIO;
+        StateChanged(EVENT_PRIO | (m_Priority == PRIO_LEFT ? 1 : m_Priority == PRIO_RIGHT ? 2 : 0));
+      }
+    } else if (request.command == RemoteClockCommand::START) {
+      const bool eligible = CanStartRemotely() &&
+          m_StartLightRevision ==
+              __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+      if (m_StartGate.consume(m_ClockBootId, request.bootId, request.token,
+                              millis(), eligible)) {
+        InvalidateClockStart();
+        update(static_cast<UDPIOHandler *>(nullptr),
+               EVENT_UI_INPUT | UI_INPUT_START_TIMER);
+      } else {
+        ESP_LOGW(FSM_TAG, "MQTT clock start ignored: stale or ineligible");
+      }
+    }
+  }
+  RefreshClockStart();
+  RefreshPriorityToken();
 }
 
 void FencingStateMachine::update(MultiWeaponSensor *subject,
@@ -222,6 +419,8 @@ void FencingStateMachine::TransmitFullStateToDisplay(
 }
 
 void FencingStateMachine::update(CyranoHandler *subject, uint32_t eventtype) {
+  ClockControlLock lock(m_ClockMutex);
+  InvalidateClockStart();
   if (EVENT_CYRANO_STATE_LOCKED == eventtype) {
     m_UI_State = LOCKED;
     return;
@@ -232,6 +431,8 @@ void FencingStateMachine::update(CyranoHandler *subject, uint32_t eventtype) {
 }
 
 void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
+  ClockControlLock lock(m_ClockMutex);
+  InvalidateClockStart();
   uint32_t event_data = eventtype & UI_SUB_TYPE_MASK;
 
   uint32_t maineventtype = eventtype & MAIN_TYPE_MASK;
@@ -746,6 +947,8 @@ void FencingStateMachine::ClearAllCards(bool bIncludePCards) {
   StateChanged(EVENT_BLACK_CARD_LEFT);
 }
 void FencingStateMachine::ResetAll() {
+  ClockControlLock lock(m_ClockMutex);
+  InvalidateClockStart();
   m_OvertimeResult = OVERTIME_RESULT_CLEAR;
   StateChanged(EVENT_OVERTIME_RESULT | m_OvertimeResult);
   m_StudentHitsLeft = 0;
@@ -866,6 +1069,7 @@ void FencingStateMachine::SetNextTimerStateAndRoundAndNewTimeOnTimerZero() {
 char ChronoString[32];
 int RestartTimerTime;
 void FencingStateMachine::DoStateMachineTick() {
+  ClockControlLock lock(m_ClockMutex);
   bool idle = true;
   const bool timerRunningAtTickStart = m_Timer.IsRunning();
   // while (!xSemaphoreTake(timerSemaphore_FSMPeriod, 1 / (portTICK_PERIOD_MS))
@@ -1054,6 +1258,8 @@ void FencingStateMachine::DoStateMachineTick() {
 
 #define emptystring ""
 void FencingStateMachine::ProcessDisplayMessage(const EFP1Message &input) {
+  ClockControlLock lock(m_ClockMutex);
+  InvalidateClockStart();
   // I'm not sure this is a good idea, as Cyrano has no fiels for this
 
   m_UW2FTimer.Reset();

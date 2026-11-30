@@ -15,7 +15,8 @@
 
 typedef std::function<void(bool sessionPresent)> mqtt_connect_cb_t;
 typedef std::function<void()> mqtt_disconnect_cb_t;
-typedef std::function<void(const char *topic, const char *payload, size_t len)>
+typedef std::function<void(const char *topic, const char *payload, size_t len,
+                           bool retained)>
     mqtt_message_cb_t;
 typedef std::function<void(uint16_t packetId, uint8_t qos)> mqtt_subscribe_cb_t;
 
@@ -109,6 +110,7 @@ private:
   // before Tier A's provisioning response (two PEM certificates, ~1.3KB) needed it.
   std::string m_incomingTopic;
   std::string m_incomingPayload;
+  bool m_incomingRetained = false;
 
   static esp_err_t mqttEventHandlerCb(esp_mqtt_event_handle_t event);
   static void eventHandler(void *handler_args, esp_event_base_t base,

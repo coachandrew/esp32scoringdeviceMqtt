@@ -18,6 +18,7 @@
 #include "TierAProvisioning.h"
 #include <cstring>
 #include <esp_log.h>
+#include <ArduinoJson.h>
 
 static const char *OPP2_TAG = "OPP2";
 extern const char *mdnsName;             // Defined in CyranoHandler.cpp
@@ -41,6 +42,25 @@ static bool s_bFirstConnect = true; // false after first connect completes
 static bool s_bBootRecoveryActive =
     false; // true during the 1000ms recovery window
 static uint32_t s_BootRecoveryStartMs = 0; // millis() when the window opened
+static bool s_StartReportConnected = false;
+static uint32_t s_StartReportRevision = 0;
+static uint32_t s_StartReportTime = 0;
+static bool s_PriorityReportConnected = false;
+static uint32_t s_PriorityReportRevision = 0;
+static uint32_t s_PriorityReportTime = 0;
+static TaskHandle_t s_ClockReportWorker = nullptr;
+
+static bool DeferUdpClockReport(uint32_t reportBit) {
+  if (strcmp(pcTaskGetName(nullptr), "async_udp") != 0) return false;
+  if (s_ClockReportWorker)
+    xTaskNotify(s_ClockReportWorker, reportBit, eSetBits);
+  return true;
+}
+
+static bool AddClockBootId(char *payload, std::string &output) {
+  return ClockControlProtocol::addBootId(
+      payload, FencingStateMachine::getInstance().GetClockBootId(), output);
+}
 
 static bool BuildApparatusTopic(const char *legacyPiste,
                                 OPP2::MessageType messageType, char *output,
@@ -285,6 +305,8 @@ void Opp2Handler::Begin() {
 // ── MQTT Callback Implementations ───────────────────────────────────────────
 
 void Opp2Handler::OnMqttConnectStatic(bool sessionPresent) {
+  __atomic_store_n(&s_StartReportConnected, false, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&s_PriorityReportConnected, false, __ATOMIC_SEQ_CST);
   ESP_LOGI(OPP2_TAG, "[OPP2] MQTT Connected (sessionPresent=%d)",
            sessionPresent);
 
@@ -309,11 +331,13 @@ void Opp2Handler::OnMqttConnectStatic(bool sessionPresent) {
 }
 
 void Opp2Handler::OnMqttDisconnectStatic() {
+  __atomic_store_n(&s_StartReportConnected, false, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&s_PriorityReportConnected, false, __ATOMIC_SEQ_CST);
   ESP_LOGW(OPP2_TAG, "[OPP2] MQTT Disconnected");
 }
 
 void Opp2Handler::OnMqttMessageStatic(const char *topic, const char *payload,
-                                      unsigned int length) {
+                                      unsigned int length, bool retained) {
   ESP_LOGI(OPP2_TAG, "[MQTT] *** MESSAGE RECEIVED *** Topic: %s, Length: %u",
            topic, length);
 
@@ -344,6 +368,28 @@ void Opp2Handler::OnMqttMessageStatic(const char *topic, const char *payload,
       ESP_LOGW(OPP2_TAG, "[MQTT] Ignoring topic outside selected piste path: %s",
                topic);
       return;
+    }
+
+    const char *role = strchr(normalizedTopic + 10, '/');
+    if (role && strcmp(role, "/software/control") == 0) {
+      ClockControlProtocol::Request request;
+      const ClockControlProtocol::DecodeResult decoded =
+          ClockControlProtocol::decode(payload, length, retained, request);
+      if (decoded == ClockControlProtocol::DecodeResult::REJECTED) return;
+      if (decoded == ClockControlProtocol::DecodeResult::ACCEPTED) {
+        if (request.command == ClockControlProtocol::Command::END) {
+          uint32_t event = EVENT_UI_INPUT | UI_INPUT_MQTT_END;
+          if (!Opp2Handler::getInstance().m_UIEventQueue ||
+              xQueueSend(Opp2Handler::getInstance().m_UIEventQueue, &event, 0) !=
+                  pdTRUE)
+            ESP_LOGW(OPP2_TAG, "Software END ignored: event queue full");
+          return;
+        }
+        if (!FencingStateMachine::getInstance().QueueClockCommand(
+                request.command, request.bootId, request.token, request.periods))
+          ESP_LOGW(OPP2_TAG, "Clock control rejected: malformed or queue full");
+        return;
+      }
     }
 
     // Apparatus topics are our own publishes — never process as incoming
@@ -480,6 +526,7 @@ void Opp2Handler::PublishConnection(bool online) {
 }
 
 void Opp2Handler::PublishApparatusState() {
+  if (DeferUdpClockReport(1U)) return;
   if (!mqttClient.isConnected()) {
     ESP_LOGW(OPP2_TAG, "Cannot publish apparatus state: MQTT not connected");
     return;
@@ -501,7 +548,9 @@ void Opp2Handler::PublishApparatusState() {
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::APPARATUS_STATE, topicBuf, sizeof(topicBuf));
 
-  mqttClient.publish(topicBuf, 1, true, payloadBuf);
+  std::string payloadWithBoot;
+  if (!AddClockBootId(payloadBuf, payloadWithBoot)) return;
+  mqttClient.publish(topicBuf, 1, true, payloadWithBoot.c_str());
 
   const char *stateNames[] = {"FENCING", "HALT",   "PAUSE",
                               "WAITING", "ENDING", "UNKNOWN"};
@@ -511,6 +560,80 @@ void Opp2Handler::PublishApparatusState() {
 
   ESP_LOGI(OPP2_TAG, "Published state %s to %s", stateNames[stateIdx],
            topicBuf);
+}
+
+OPP2::ApparatusState Opp2Handler::getClockBoutState() {
+  if (s_bFirstConnect || s_bBootRecoveryActive)
+    return OPP2::ApparatusState::ENDING;
+  if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) != pdTRUE)
+    return OPP2::ApparatusState::ENDING;
+  const OPP2::ApparatusState state = m_State.apparatus_state.state;
+  xSemaphoreGiveRecursive(m_StateMutex);
+  return state;
+}
+
+void Opp2Handler::BeginRemoteBout() {
+  if (getClockBoutState() != OPP2::ApparatusState::WAITING) return;
+  OPP2::ApparatusStateMsg state;
+  state.state = OPP2::ApparatusState::HALT;
+  updateApparatusStateInternal(state);
+  notify(EVENT_CYRANO_STATE_UNLOCKED);
+}
+
+void Opp2Handler::PublishStartAvailability() {
+  if (!m_pFSM || !mqttClient.isConnected()) {
+    __atomic_store_n(&s_StartReportConnected, false, __ATOMIC_SEQ_CST);
+    return;
+  }
+  FencingStateMachine::StartReport report;
+  m_pFSM->GetStartReport(report);
+  const uint32_t now = millis();
+    if (__atomic_load_n(&s_StartReportConnected, __ATOMIC_SEQ_CST) &&
+      s_StartReportRevision == report.revision &&
+      (!report.armed || now - s_StartReportTime < 5000)) return;
+
+  std::string payload;
+    if (!ClockControlProtocol::encodeStart(
+      report.bootId, report.token, report.armed, report.ttlMs, NextSeq(),
+      AbsoluteTime::getInstance().getTimestamp(), payload)) return;
+  char topic[96];
+  char pisteId[OPP2::PISTE_ID_MAX];
+  getPisteId(pisteId);
+  if (!MqttTopicConfig::build(pisteId, "apparatus", "start", topic,
+                              sizeof(topic))) return;
+  mqttClient.publish(topic, 1, true, payload.c_str());
+  m_pFSM->MarkStartReported(report.revision);
+  __atomic_store_n(&s_StartReportConnected, true, __ATOMIC_SEQ_CST);
+  s_StartReportRevision = report.revision;
+  s_StartReportTime = now;
+}
+
+void Opp2Handler::PublishPriorityAvailability() {
+  if (!m_pFSM || !mqttClient.isConnected()) {
+    __atomic_store_n(&s_PriorityReportConnected, false, __ATOMIC_SEQ_CST);
+    return;
+  }
+  FencingStateMachine::PriorityReport report;
+  m_pFSM->GetPriorityReport(report);
+  const uint32_t now = millis();
+  if (__atomic_load_n(&s_PriorityReportConnected, __ATOMIC_SEQ_CST) &&
+      s_PriorityReportRevision == report.availability.revision &&
+      (!report.availability.armed || now - s_PriorityReportTime < 5000)) return;
+  std::string payload;
+  if (!ClockControlProtocol::encodePriority(
+          report.availability.bootId, report.availability.token,
+          report.availability.armed, report.availability.ttlMs, NextSeq(),
+          AbsoluteTime::getInstance().getTimestamp(), report.priority, payload)) return;
+  char topic[96];
+  char pisteId[OPP2::PISTE_ID_MAX];
+  getPisteId(pisteId);
+  if (!MqttTopicConfig::build(pisteId, "apparatus", "priority", topic,
+                              sizeof(topic))) return;
+  mqttClient.publish(topic, 1, true, payload.c_str());
+  m_pFSM->MarkPriorityReported(report.availability.revision);
+  s_PriorityReportRevision = report.availability.revision;
+  s_PriorityReportTime = now;
+  __atomic_store_n(&s_PriorityReportConnected, true, __ATOMIC_SEQ_CST);
 }
 
 void Opp2Handler::PublishLights() {
@@ -545,6 +668,7 @@ void Opp2Handler::PublishLights() {
 }
 
 void Opp2Handler::PublishClock() {
+  if (DeferUdpClockReport(2U)) return;
   if (!mqttClient.isConnected()) {
     return;
   }
@@ -566,7 +690,9 @@ void Opp2Handler::PublishClock() {
   OPP2::Serializer::serialize(snap, payloadBuf, sizeof(payloadBuf));
   BuildTopic(OPP2::MessageType::CLOCK, topicBuf, sizeof(topicBuf));
 
-  mqttClient.publish(topicBuf, 0, true, payloadBuf);
+  std::string payloadWithBoot;
+  if (!AddClockBootId(payloadBuf, payloadWithBoot)) return;
+  mqttClient.publish(topicBuf, 0, true, payloadWithBoot.c_str());
 
   ESP_LOGD(OPP2_TAG, "Published clock: %s %ums to %s",
            snap.running ? "running" : "stopped", snap.time_ms, topicBuf);
@@ -627,11 +753,14 @@ void Opp2Handler::PublishFencers() {
 }
 
 void Opp2Handler::PublishMatch() {
+  if (DeferUdpClockReport(4U)) return;
   if (!mqttClient.isConnected()) {
     ESP_LOGW(OPP2_TAG, "Cannot publish match: MQTT not connected");
     return;
   }
 
+  FencingStateMachine &fsm = FencingStateMachine::getInstance();
+  ClockControlLock clockLock(fsm.ClockMutex());
   OPP2::Match snap;
   if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
     snap = m_State.match;
@@ -663,7 +792,11 @@ void Opp2Handler::PublishMatch() {
   BuildTopic(OPP2::MessageType::MATCH, topicBuf, sizeof(topicBuf));
   ESP_LOGI(OPP2_TAG, "Payload: %s", payloadBuf);
 
-  mqttClient.publish(topicBuf, 1, true, payloadBuf);
+    std::string payloadWithPeriods;
+    if (!ClockControlProtocol::addPeriods(
+      payloadBuf, static_cast<uint8_t>(fsm.GetNrOfRounds()),
+      payloadWithPeriods)) return;
+    mqttClient.publish(topicBuf, 1, true, payloadWithPeriods.c_str());
 
   const char *weaponNames[] = {"FOIL", "EPEE", "SABRE", "UNKNOWN"};
   int weaponIdx = static_cast<int>(snap.weapon);
@@ -760,13 +893,20 @@ void Opp2Handler::uiEventTask(void *pvParam) {
 
 void Opp2Handler::mqttPublishTask(void *pvParam) {
   Opp2Handler *self = static_cast<Opp2Handler *>(pvParam);
+  s_ClockReportWorker = xTaskGetCurrentTaskHandle();
   MqttPublishRequest req;
   while (true) {
-    if (xQueueReceive(self->m_MqttPublishQueue, &req, portMAX_DELAY) ==
+    if (xQueueReceive(self->m_MqttPublishQueue, &req, pdMS_TO_TICKS(50)) ==
         pdTRUE) {
       // The blocking QoS>0 esp-mqtt call happens here, off opp2_ui_evt --
       // see Opp2Handler.h's comment on m_MqttPublishQueue.
       mqttClient.publish(req.topic, req.qos, req.retain, req.payload);
+    }
+    uint32_t reports = 0;
+    if (xTaskNotifyWait(0, UINT32_MAX, &reports, 0) == pdTRUE) {
+      if (reports & 1U) self->PublishApparatusState();
+      if (reports & 2U) self->PublishClock();
+      if (reports & 4U) self->PublishMatch();
     }
   }
 }
@@ -797,6 +937,24 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
   ESP_LOGD(OPP2_TAG, "ProcessUIEvents: 0x%08X", event);
 
   uint32_t event_data = event & SUB_TYPE_MASK;
+
+  const auto publishEnd = [this]() {
+    if (m_pFSM) m_pFSM->FinalizeOvertimeResult();
+    OPP2::ApparatusStateMsg ending;
+    ending.state = OPP2::ApparatusState::ENDING;
+    updateApparatusStateInternal(ending);
+    if (mqttClient.isConnected()) {
+      OPP2::Control control;
+      control.seq = NextSeq();
+      control.ts = CreateTimestamp();
+      control.command = OPP2::Command::END;
+      char payload[160];
+      char topic[96];
+      OPP2::Serializer::serialize(control, payload, sizeof(payload));
+      BuildTopic(OPP2::MessageType::CONTROL, topic, sizeof(topic));
+      EnqueueControlPublish(topic, 1, false, payload);
+    }
+  };
 
   switch (event_data) {
   case UI_SWAP_FENCERS: {
@@ -951,25 +1109,37 @@ void Opp2Handler::ProcessUIEvents(uint32_t event) {
       ESP_LOGW(OPP2_TAG, "[UI] END ignored in W state — press BEGIN first");
       break;
     }
-    if (m_pFSM)
-      m_pFSM->FinalizeOvertimeResult();
-    {
-      OPP2::ApparatusStateMsg newState;
-      newState.state = OPP2::ApparatusState::ENDING;
-      updateApparatusStateInternal(newState); // push + notify + send INFO
+    publishEnd();
+    break;
+  }
+
+  case UI_INPUT_MQTT_END: {
+    if (!m_pFSM) break;
+    ClockControlLock clockLock(m_pFSM->ClockMutex());
+    OPP2::ApparatusState currentState;
+    bool clockStopped = false;
+    if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
+      currentState = m_State.apparatus_state.state;
+      clockStopped = !m_State.clock.running;
+      xSemaphoreGiveRecursive(m_StateMutex);
+    } else {
+      ESP_LOGW(OPP2_TAG, "Software END ignored: state lock timeout");
+      break;
     }
-    if (mqttClient.isConnected()) {
-      OPP2::Control ctrl;
-      ctrl.seq = NextSeq();
-      ctrl.ts = CreateTimestamp();
-      ctrl.command = OPP2::Command::END;
-      char payloadBuf[160];
-      char topicBuf[96];
-      OPP2::Serializer::serialize(ctrl, payloadBuf, sizeof(payloadBuf));
-      BuildTopic(OPP2::MessageType::CONTROL, topicBuf, sizeof(topicBuf));
-      EnqueueControlPublish(topicBuf, 1, false, payloadBuf);
-      ESP_LOGI(OPP2_TAG, "[OPP2] Queued control END to %s", topicBuf);
+    if (currentState == OPP2::ApparatusState::ENDING) {
+      ESP_LOGI(OPP2_TAG, "Duplicate software END ignored in E");
+      break;
     }
+    const bool haltOrPause = currentState == OPP2::ApparatusState::HALT ||
+                             currentState == OPP2::ApparatusState::PAUSE;
+    if (!ClockControlProtocol::canEnd(
+            haltOrPause, !clockStopped || m_pFSM->IsClockRunning(),
+            m_pFSM->IsUIUnlocked())) {
+      ESP_LOGW(OPP2_TAG,
+               "Software END ignored: requires unlocked H/P with stopped clock");
+      break;
+    }
+    publishEnd();
     break;
   }
 
@@ -1215,6 +1385,8 @@ void Opp2Handler::ProcessCyranoACK() {
 }
 
 void Opp2Handler::ClearIdentifyingData() {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  FencingStateMachine::getInstance().InvalidateClockStart();
   if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
     m_State.fencers = OPP2::Fencers{};
     m_State.match = OPP2::Match{};
@@ -1441,7 +1613,7 @@ void Opp2Handler::update(FencingStateMachine *subject, uint32_t eventtype) {
              currentRound, nrOfRounds, static_cast<int>(match.phase_type),
              static_cast<int>(match.type));
 
-    updateMatchInternal(match);
+    updateMatchInternal(match, true);
     bTransmit = false;
     break;
   }
@@ -1664,6 +1836,8 @@ void Opp2Handler::update(FencingStateMachine *subject, uint32_t eventtype) {
 // ── Connection Management ───────────────────────────────────────────────────
 
 void Opp2Handler::CheckConnection() {
+  PublishStartAvailability();
+  PublishPriorityAvailability();
   if (WiFi.status() != WL_CONNECTED) {
     if (m_bWifiConnected) {
       ESP_LOGW(OPP2_TAG, "[OPP2] WiFi disconnected");
@@ -1871,6 +2045,8 @@ void Opp2Handler::CheckConnection() {
 
 bool Opp2Handler::updateFromCyranoMessage(
     const EFP1Message &EFP1Input, OPP2::ApparatusState &outApparatusState) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  FencingStateMachine::getInstance().InvalidateClockStart();
   // CRITICAL: This is called from UDP callback context (async_udp task)
   // NO stack allocations allowed! EFP1Input passed by const reference.
 
@@ -2306,6 +2482,7 @@ void Opp2Handler::updateClockInternal(const OPP2::Clock &clock) {
 
 void Opp2Handler::updateApparatusStateInternal(
     const OPP2::ApparatusStateMsg &apparatusState) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
   bool changed = false;
 
   if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
@@ -2322,6 +2499,7 @@ void Opp2Handler::updateApparatusStateInternal(
   if (changed) {
     ESP_LOGI(OPP2_TAG, "[Internal] ApparatusState updated: state=%d",
              static_cast<int>(apparatusState.state));
+    FencingStateMachine::getInstance().InvalidateClockStart();
     PublishApparatusState();
     PushCachedStatusToCyrano();
 
@@ -2342,7 +2520,9 @@ void Opp2Handler::updateApparatusStateInternal(
   }
 }
 
-void Opp2Handler::updateMatchInternal(const OPP2::Match &match) {
+void Opp2Handler::updateMatchInternal(const OPP2::Match &match, bool forcePublish) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  FencingStateMachine::getInstance().InvalidateClockStart();
   bool changed = false;
 
   if (xSemaphoreTakeRecursive(m_StateMutex, pdMS_TO_TICKS(10)) == pdTRUE) {
@@ -2356,7 +2536,7 @@ void Opp2Handler::updateMatchInternal(const OPP2::Match &match) {
     return;
   }
 
-  if (changed) {
+  if (changed || forcePublish) {
     ESP_LOGI(OPP2_TAG,
              "[Internal] Match updated: weapon=%d type=%d phase=%d round=%u",
              static_cast<int>(match.weapon), static_cast<int>(match.type),
@@ -2442,6 +2622,8 @@ bool Opp2Handler::updateFencersExternal(const OPP2::Fencers &fencers,
 
 bool Opp2Handler::updateMatchExternal(const OPP2::Match &match,
                                       InputProtocol source) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  FencingStateMachine::getInstance().InvalidateClockStart();
   if (!isProtocolAllowed(source))
     return false;
 
@@ -2506,6 +2688,8 @@ bool Opp2Handler::updateMatchExternal(const OPP2::Match &match,
 
 bool Opp2Handler::updateClockExternal(const OPP2::Clock &clock,
                                       InputProtocol source) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  if (clock.running) return false;
   if (!isProtocolAllowed(source))
     return false;
 
@@ -2552,6 +2736,7 @@ bool Opp2Handler::updateClockExternal(const OPP2::Clock &clock,
 
 bool Opp2Handler::updateScoreExternal(const OPP2::Score &score,
                                       InputProtocol source) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
   if (!isProtocolAllowed(source))
     return false;
 
@@ -2571,6 +2756,12 @@ bool Opp2Handler::updateScoreExternal(const OPP2::Score &score,
     return false;
   }
 
+  if (changed) FencingStateMachine::getInstance().InvalidatePriorityToken();
+  if (m_pFSM) {
+    if (score.priority == OPP2::Priority::LEFT) m_pFSM->SetPriority(PRIO_LEFT);
+    else if (score.priority == OPP2::Priority::RIGHT) m_pFSM->SetPriority(PRIO_RIGHT);
+    else if (score.priority == OPP2::Priority::NONE) m_pFSM->SetPriority(NO_PRIO);
+  }
   if (changed) {
     ESP_LOGI(OPP2_TAG, "[External] Score updated from %s: L=%u R=%u",
              source == InputProtocol::OPP2 ? "OPP2" : "Cyrano",
@@ -2625,6 +2816,8 @@ bool Opp2Handler::updateLightsExternal(const OPP2::Lights &lights,
 
 bool Opp2Handler::updateApparatusStateExternal(
     const OPP2::ApparatusStateMsg &apparatusState, InputProtocol source) {
+  ClockControlLock clockLock(FencingStateMachine::getInstance().ClockMutex());
+  FencingStateMachine::getInstance().InvalidateClockStart();
   if (!isProtocolAllowed(source))
     return false;
 

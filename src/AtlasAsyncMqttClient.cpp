@@ -153,6 +153,7 @@ void AtlasAsyncMqttClient::handleEvent(esp_mqtt_event_handle_t event) {
     // == 0 marks the first fragment (the only one carrying the topic);
     // reassemble until current_data_offset + data_len reaches total_data_len.
     if (event->current_data_offset == 0) {
+      m_incomingRetained = event->retain;
       m_incomingTopic.assign(event->topic, event->topic_len);
       m_incomingPayload.clear();
       m_incomingPayload.reserve(event->total_data_len);
@@ -164,7 +165,7 @@ void AtlasAsyncMqttClient::handleEvent(esp_mqtt_event_handle_t event) {
                event->total_data_len, m_incomingTopic.c_str());
       if (messageCb)
         messageCb(m_incomingTopic.c_str(), m_incomingPayload.c_str(),
-                  m_incomingPayload.size());
+                  m_incomingPayload.size(), m_incomingRetained);
     }
     break;
   case MQTT_EVENT_SUBSCRIBED:

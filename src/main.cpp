@@ -187,6 +187,7 @@ void setup() {
     MyOpp2Handler->attach(*MyCyranoHandler); // CyranoHandler observes Opp2 for
                                              // message send events
     MyOpp2Handler->Begin();
+    MyStatemachine->EnableClockControl();
 
     // Compact web remote control -- depends on both UDPIOHandler (button
     // event injection) and Opp2Handler (state reads), so started after
