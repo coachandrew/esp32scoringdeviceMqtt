@@ -106,7 +106,8 @@ FencingStateMachine::~FencingStateMachine() {
 
 bool FencingStateMachine::QueueClockCommand(RemoteClockCommand command,
                                            const char *bootId,
-                                           const char *token, uint8_t periods) {
+                                           const char *token, uint8_t periods,
+                                           uint8_t testSide) {
   if (command == RemoteClockCommand::HALT) {
     __atomic_store_n(&m_RemoteHaltPending, true, __ATOMIC_SEQ_CST);
     return true;
@@ -116,8 +117,12 @@ bool FencingStateMachine::QueueClockCommand(RemoteClockCommand command,
   if (command == RemoteClockCommand::SET_PERIOD_COUNT &&
       !ClockControlProtocol::isPeriodCount(periods)) return false;
   request.periods = periods;
-  if (command == RemoteClockCommand::START || command == RemoteClockCommand::PRIO_DRAW ||
-      command == RemoteClockCommand::PRIO_CLEAR) {
+  request.testSide = testSide;
+    if (command == RemoteClockCommand::START || command == RemoteClockCommand::PRIO_DRAW ||
+      command == RemoteClockCommand::PRIO_CLEAR || command == RemoteClockCommand::P_CARD ||
+      command == RemoteClockCommand::P_CARD_UNDO || command == RemoteClockCommand::UW2F_RESTORE ||
+      command == RemoteClockCommand::UW2F_RESET || command == RemoteClockCommand::NEXT_PERIOD ||
+      command == RemoteClockCommand::RESET || command == RemoteClockCommand::HIT_LIGHT_TEST) {
     if (!bootId || !token || strlen(bootId) != 32 || strlen(token) != 32)
       return false;
     memcpy(request.bootId, bootId, sizeof(request.bootId));
@@ -132,6 +137,7 @@ void FencingStateMachine::InvalidateClockStart() {
   m_StartDisarmPending = true;
   ++m_StartRevision;
   InvalidatePriorityToken();
+  InvalidateHitLightTestToken();
 }
 
 void FencingStateMachine::InvalidatePriorityToken() {
@@ -139,6 +145,196 @@ void FencingStateMachine::InvalidatePriorityToken() {
   m_PriorityGate.invalidate();
   m_PriorityDisarmPending = true;
   ++m_PriorityRevision;
+  InvalidateUW2FControlToken();
+  InvalidatePeriodControlToken();
+  InvalidateResetControlToken();
+}
+
+void FencingStateMachine::InvalidateResetControlToken() {
+  ClockControlLock lock(m_ClockMutex);
+  m_ResetControlGate.invalidate();
+  m_ResetControlDisarmPending = true;
+  ++m_ResetControlRevision;
+}
+
+void FencingStateMachine::RefreshResetControlToken() {
+  if (!CanChangePriority()) {
+    if (m_ResetControlGate.armed) InvalidateResetControlToken();
+    return;
+  }
+  if (!m_ResetControlDisarmPending && !m_ResetControlGate.remaining(millis())) {
+    uint8_t bytes[16];
+    char token[33];
+    esp_fill_random(bytes, sizeof(bytes));
+    for (size_t index = 0; index < sizeof(bytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", bytes[index]);
+    m_ResetControlGate.issue(token, millis());
+    ++m_ResetControlRevision;
+  }
+}
+
+void FencingStateMachine::GetResetControlReport(StartReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.bootId, m_ClockBootId, sizeof(report.bootId));
+  memcpy(report.token, m_ResetControlGate.token, sizeof(report.token));
+  report.ttlMs = m_ResetControlGate.remaining(millis());
+  report.armed = !m_ResetControlDisarmPending && report.ttlMs && CanChangePriority() &&
+      m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (!report.armed) report.ttlMs = 0;
+  report.revision = m_ResetControlRevision;
+}
+
+void FencingStateMachine::MarkResetControlReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_ResetControlRevision) m_ResetControlDisarmPending = false;
+}
+
+void FencingStateMachine::InvalidateHitLightTestToken() {
+  ClockControlLock lock(m_ClockMutex);
+  m_HitLightTestGate.invalidate();
+  m_HitLightTestDisarmPending = true;
+  ++m_HitLightTestRevision;
+}
+
+bool FencingStateMachine::CanTestHitLights() {
+  const OPP2::ApparatusState state = Opp2Handler::getInstance().getClockBoutState();
+  const bool haltOrPause = state == OPP2::ApparatusState::HALT ||
+      state == OPP2::ApparatusState::PAUSE;
+  const bool hitLightsActive =
+      (m_Lights & (MASK_RED | MASK_GREEN | MASK_WHITE_L | MASK_WHITE_R)) != 0;
+  return ClockControlProtocol::canTestHitLights(
+      haltOrPause, m_Timer.IsRunning(), m_UI_State == UNLOCKED,
+      __atomic_load_n(&m_RemoteHaltPending, __ATOMIC_SEQ_CST), hitLightsActive);
+}
+
+void FencingStateMachine::RefreshHitLightTestToken() {
+  const uint32_t lightRevision =
+      __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (m_HitLightTestLightRevision != lightRevision) {
+    if (m_HitLightTestGate.armed) InvalidateHitLightTestToken();
+    m_HitLightTestLightRevision = lightRevision;
+  }
+  if (!CanTestHitLights()) {
+    if (m_HitLightTestGate.armed) InvalidateHitLightTestToken();
+    return;
+  }
+  if (!m_HitLightTestDisarmPending && !m_HitLightTestGate.remaining(millis())) {
+    uint8_t bytes[16];
+    char token[33];
+    esp_fill_random(bytes, sizeof(bytes));
+    for (size_t index = 0; index < sizeof(bytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", bytes[index]);
+    m_HitLightTestGate.issue(token, millis());
+    ++m_HitLightTestRevision;
+  }
+}
+
+void FencingStateMachine::GetHitLightTestReport(StartReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.bootId, m_ClockBootId, sizeof(report.bootId));
+  memcpy(report.token, m_HitLightTestGate.token, sizeof(report.token));
+  report.ttlMs = m_HitLightTestGate.remaining(millis());
+  report.armed = !m_HitLightTestDisarmPending && report.ttlMs &&
+      CanTestHitLights() && m_HitLightTestLightRevision ==
+          __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (!report.armed) report.ttlMs = 0;
+  report.revision = m_HitLightTestRevision;
+}
+
+void FencingStateMachine::MarkHitLightTestReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_HitLightTestRevision) m_HitLightTestDisarmPending = false;
+}
+
+void FencingStateMachine::InvalidatePeriodControlToken() {
+  ClockControlLock lock(m_ClockMutex);
+  m_PeriodControlGate.invalidate();
+  m_PeriodControlDisarmPending = true;
+  ++m_PeriodControlRevision;
+}
+
+void FencingStateMachine::RefreshPeriodControlToken() {
+  if (!CanChangePriority()) {
+    if (m_PeriodControlGate.armed) InvalidatePeriodControlToken();
+    return;
+  }
+  if (!m_PeriodControlDisarmPending && !m_PeriodControlGate.remaining(millis())) {
+    uint8_t bytes[16];
+    char token[33];
+    esp_fill_random(bytes, sizeof(bytes));
+    for (size_t index = 0; index < sizeof(bytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", bytes[index]);
+    m_PeriodControlGate.issue(token, millis());
+    ++m_PeriodControlRevision;
+  }
+}
+
+void FencingStateMachine::GetPeriodControlReport(StartReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.bootId, m_ClockBootId, sizeof(report.bootId));
+  memcpy(report.token, m_PeriodControlGate.token, sizeof(report.token));
+  report.ttlMs = m_PeriodControlGate.remaining(millis());
+  report.armed = !m_PeriodControlDisarmPending && report.ttlMs && CanChangePriority() &&
+      m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (!report.armed) report.ttlMs = 0;
+  report.revision = m_PeriodControlRevision;
+}
+
+void FencingStateMachine::MarkPeriodControlReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_PeriodControlRevision) m_PeriodControlDisarmPending = false;
+}
+
+void FencingStateMachine::InvalidateUW2FControlToken() {
+  ClockControlLock lock(m_ClockMutex);
+  m_UW2FControlGate.invalidate();
+  m_PCardUndoHistory.invalidate();
+  m_UW2FControlDisarmPending = true;
+  ++m_UW2FControlRevision;
+}
+
+bool FencingStateMachine::CanControlUW2F() {
+  if (!CanChangePriority() || m_UW2FTimer.IsRunning()) return false;
+  const OPP2::SystemState state = Opp2Handler::getInstance().getStateCopy();
+  if (state.apparatus_state.state != OPP2::ApparatusState::HALT &&
+      state.apparatus_state.state != OPP2::ApparatusState::PAUSE) return false;
+  return state.score.left.score == m_ScoreLeft &&
+      state.score.right.score == m_ScoreRight &&
+      state.uw2f.left.p_card == m_PCardLeft &&
+      state.uw2f.right.p_card == m_PCardRight &&
+      state.uw2f.time_ms / 1000 == static_cast<uint32_t>(m_UW2FTimer.GetIntermediateTime());
+}
+
+void FencingStateMachine::RefreshUW2FControlToken() {
+  if (!CanControlUW2F()) {
+    if (m_UW2FControlGate.armed) InvalidateUW2FControlToken();
+    return;
+  }
+  if (!m_UW2FControlDisarmPending && !m_UW2FControlGate.remaining(millis())) {
+    uint8_t bytes[16];
+    char token[33];
+    esp_fill_random(bytes, sizeof(bytes));
+    for (size_t index = 0; index < sizeof(bytes); ++index)
+      snprintf(token + index * 2, 3, "%02x", bytes[index]);
+    m_UW2FControlGate.issue(token, millis());
+    ++m_UW2FControlRevision;
+  }
+}
+
+void FencingStateMachine::GetUW2FControlReport(StartReport &report) {
+  ClockControlLock lock(m_ClockMutex);
+  memcpy(report.bootId, m_ClockBootId, sizeof(report.bootId));
+  memcpy(report.token, m_UW2FControlGate.token, sizeof(report.token));
+  report.ttlMs = m_UW2FControlGate.remaining(millis());
+  report.armed = !m_UW2FControlDisarmPending && report.ttlMs && CanControlUW2F() &&
+      m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+  if (!report.armed) report.ttlMs = 0;
+  report.revision = m_UW2FControlRevision;
+}
+
+void FencingStateMachine::MarkUW2FControlReported(uint32_t revision) {
+  ClockControlLock lock(m_ClockMutex);
+  if (revision == m_UW2FControlRevision) m_UW2FControlDisarmPending = false;
 }
 
 bool FencingStateMachine::CanChangePriority() {
@@ -273,6 +469,80 @@ void FencingStateMachine::ProcessClockCommands() {
         m_Priority = draw ? ((esp_random() & 1U) ? PRIO_LEFT : PRIO_RIGHT) : NO_PRIO;
         StateChanged(EVENT_PRIO | (m_Priority == PRIO_LEFT ? 1 : m_Priority == PRIO_RIGHT ? 2 : 0));
       }
+    } else if (request.command == RemoteClockCommand::NEXT_PERIOD) {
+      const bool eligible = CanChangePriority() &&
+          m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+      if (m_PeriodControlGate.consume(m_ClockBootId, request.bootId, request.token,
+                                      millis(), eligible)) {
+        InvalidateClockStart();
+        update(static_cast<UDPIOHandler *>(nullptr), EVENT_UI_INPUT | UI_NEXT_PERIOD);
+      }
+    } else if (request.command == RemoteClockCommand::RESET) {
+      const bool eligible = CanChangePriority() &&
+          m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+      if (m_ResetControlGate.consume(m_ClockBootId, request.bootId, request.token,
+                                     millis(), eligible)) {
+        ResetAll();
+        RequestPeriodClockReport(this, MakeTimerEvent());
+        StateChanged(EVENT_PROTOCOL_RESET);
+      } else {
+        ESP_LOGW(FSM_TAG, "MQTT full reset ignored: stale or ineligible");
+      }
+    } else if (request.command == RemoteClockCommand::HIT_LIGHT_TEST) {
+      const uint32_t lightRevision =
+          __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST);
+      const bool eligible = CanTestHitLights() &&
+          lightRevision == m_HitLightTestLightRevision &&
+          request.testSide >= 1 && request.testSide <= 3;
+      if (m_HitLightTestGate.consume(m_ClockBootId, request.bootId, request.token,
+                                     millis(), eligible)) {
+        const uint32_t testLightMask = request.testSide == 1 ? MASK_RED :
+            request.testSide == 2 ? MASK_GREEN : (MASK_RED | MASK_GREEN);
+        m_HitLightTestExpiresAt = millis() + 1000;
+        notify(EVENT_TEST_LIGHTS | testLightMask);
+        InvalidateHitLightTestToken();
+      } else {
+        ESP_LOGW(FSM_TAG, "Hit-light test ignored: stale or ineligible");
+      }
+    } else if (request.command == RemoteClockCommand::P_CARD ||
+               request.command == RemoteClockCommand::P_CARD_UNDO ||
+               request.command == RemoteClockCommand::UW2F_RESTORE ||
+               request.command == RemoteClockCommand::UW2F_RESET) {
+      const PCardUndoHistory::Snapshot current = {
+          m_ScoreLeft, m_ScoreRight, m_PCardLeft, m_PCardRight,
+          m_UW2FTimer.GetStoppedTimeMillis()};
+      const bool eligible = CanControlUW2F() &&
+          m_StartLightRevision == __atomic_load_n(&m_ClockLightRevision, __ATOMIC_SEQ_CST) &&
+          (request.command != RemoteClockCommand::P_CARD_UNDO ||
+           m_PCardUndoHistory.matches(current));
+      if (m_UW2FControlGate.consume(m_ClockBootId, request.bootId, request.token,
+                                    millis(), eligible)) {
+        PCardUndoHistory::Snapshot previous = {};
+        if (request.command == RemoteClockCommand::P_CARD_UNDO &&
+            !m_PCardUndoHistory.consume(current, previous)) continue;
+        InvalidateClockStart();
+        if (request.command == RemoteClockCommand::UW2F_RESET) {
+          m_UW2FTimer.Reset();
+          m_UW2FSeconds = 0;
+          StateChanged(EVENT_UW2F_TIMER);
+        } else if (request.command == RemoteClockCommand::P_CARD_UNDO) {
+          m_ScoreLeft = previous.scoreLeft;
+          m_ScoreRight = previous.scoreRight;
+          m_PCardLeft = previous.cardLeft;
+          m_PCardRight = previous.cardRight;
+          StateChanged(EVENT_SCORE_RIGHT | m_ScoreRight);
+          StateChanged(EVENT_SCORE_LEFT | m_ScoreLeft);
+          m_UW2FTimer.Seed(previous.timerMs);
+          m_UW2FSeconds = m_UW2FTimer.GetIntermediateTime();
+          StateChanged(EVENT_UW2F_TIMER | (m_UW2FSeconds / 60) << 16 |
+                       (m_UW2FSeconds % 60) << 8);
+          StateChanged(EVENT_P_CARD | m_PCardLeft | m_PCardRight << 8);
+        } else {
+          const uint32_t input = request.command == RemoteClockCommand::P_CARD ? UI_INPUT_P_CARD :
+              UI_INPUT_RESTORE_UW2F_TIMER;
+          update(static_cast<UDPIOHandler *>(nullptr), EVENT_UI_INPUT | input);
+        }
+      }
     } else if (request.command == RemoteClockCommand::START) {
       const bool eligible = CanStartRemotely() &&
           m_StartLightRevision ==
@@ -289,6 +559,10 @@ void FencingStateMachine::ProcessClockCommands() {
   }
   RefreshClockStart();
   RefreshPriorityToken();
+  RefreshUW2FControlToken();
+  RefreshPeriodControlToken();
+  RefreshResetControlToken();
+  RefreshHitLightTestToken();
 }
 
 void FencingStateMachine::update(MultiWeaponSensor *subject,
@@ -733,12 +1007,24 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
 
     break;
 
-  case UI_INPUT_P_CARD:
+  case UI_INPUT_P_CARD: {
+    const PCardUndoHistory::Snapshot before = {
+      m_ScoreLeft, m_ScoreRight, m_PCardLeft, m_PCardRight,
+      m_UW2FTimer.GetStoppedTimeMillis()};
+    const bool uw2fStopped = !m_UW2FTimer.IsRunning();
+    const uint32_t startRevision = m_StartRevision;
     ProcessUW2F();
     StateChanged(EVENT_P_CARD | m_PCardLeft | m_PCardRight << 8);
     m_UW2FTimer.Reset();
     StateChanged(EVENT_UW2F_TIMER);
+    if (uw2fStopped && startRevision == m_StartRevision) {
+      const PCardUndoHistory::Snapshot after = {
+          m_ScoreLeft, m_ScoreRight, m_PCardLeft, m_PCardRight,
+          m_UW2FTimer.GetStoppedTimeMillis()};
+      m_PCardUndoHistory.record(before, after);
+    }
     break;
+  }
 
   case UI_INPUT_P_CARD_UNDO:
     ProcessUW2FUndo();
@@ -891,8 +1177,10 @@ void FencingStateMachine::ProcessUW2FUndo() {
       (m_PCardRight == 2)) { // Undo the first red P-card and its score.
     m_PCardLeft = 0;
     m_PCardRight = 0;
-    m_ScoreRight--;
-    m_ScoreLeft--;
+    if (m_ScoreRight > 0)
+      m_ScoreRight--;
+    if (m_ScoreLeft > 0)
+      m_ScoreLeft--;
     StateChanged(EVENT_SCORE_RIGHT | m_ScoreRight);
     StateChanged(EVENT_SCORE_LEFT | m_ScoreLeft);
     m_UW2FTimer.RestorePreviousState();
@@ -1006,6 +1294,9 @@ bool FencingStateMachine::ShouldBlockHitsOnTimerZero() {
 // enum TimerState_t{FIGHTING, BREAK, INJURY, ADDITIONAL_MINUTE, UNDEFINED};
 
 void FencingStateMachine::SetNextTimerStateAndRoundAndNewTimeOnTimerZero() {
+  const TimerState_t previousState = m_Timerstate;
+  const int previousRound = m_currentRound;
+  const uint32_t previousTimer = MakeTimerEvent();
   switch (m_Timerstate) {
   case FIGHTING:
     if (m_currentRound < m_nrOfRounds) {
@@ -1063,6 +1354,10 @@ void FencingStateMachine::SetNextTimerStateAndRoundAndNewTimeOnTimerZero() {
   default: // keep state unchanged
     break;
   }
+  const uint32_t currentTimer = MakeTimerEvent();
+  if (previousState != m_Timerstate || previousRound != m_currentRound ||
+      previousTimer != currentTimer)
+    RequestPeriodClockReport(this, currentTimer);
 }
 
 // As a minimum we should perform a timer tick
@@ -1072,6 +1367,11 @@ void FencingStateMachine::DoStateMachineTick() {
   ClockControlLock lock(m_ClockMutex);
   bool idle = true;
   const bool timerRunningAtTickStart = m_Timer.IsRunning();
+  if (m_HitLightTestExpiresAt &&
+      static_cast<int32_t>(millis() - m_HitLightTestExpiresAt) >= 0) {
+    m_HitLightTestExpiresAt = 0;
+    notify(EVENT_TEST_LIGHTS | m_Lights);
+  }
   // while (!xSemaphoreTake(timerSemaphore_FSMPeriod, 1 / (portTICK_PERIOD_MS))
   // == pdTRUE); // check with 1 ms timeout
   // while(xSemaphoreTake(timerSemaphore_FSMPeriod, 0) == pdTRUE)

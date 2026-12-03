@@ -11,6 +11,7 @@
 #include "ClockStartGate.h"
 #include "ClockControlLock.h"
 #include "ClockControlProtocol.h"
+#include "PCardUndoHistory.h"
 #include <freertos/queue.h>
 
 enum Priority_t { NO_PRIO, PRIO_LEFT, PRIO_RIGHT };
@@ -52,7 +53,8 @@ public:
     char priority;
   };
   bool QueueClockCommand(RemoteClockCommand command, const char *bootId,
-                         const char *token, uint8_t periods = 0);
+                         const char *token, uint8_t periods = 0,
+                         uint8_t testSide = 0);
   void ProcessClockCommands();
   void EnableClockControl() {
     __atomic_store_n(&m_ClockControlReady, true, __ATOMIC_SEQ_CST);
@@ -62,6 +64,18 @@ public:
   void GetPriorityReport(PriorityReport &report);
   void MarkPriorityReported(uint32_t revision);
   void InvalidatePriorityToken();
+  void GetUW2FControlReport(StartReport &report);
+  void MarkUW2FControlReported(uint32_t revision);
+  void InvalidateUW2FControlToken();
+  void GetPeriodControlReport(StartReport &report);
+  void MarkPeriodControlReported(uint32_t revision);
+  void InvalidatePeriodControlToken();
+  void GetResetControlReport(StartReport &report);
+  void MarkResetControlReported(uint32_t revision);
+  void InvalidateResetControlToken();
+  void GetHitLightTestReport(StartReport &report);
+  void MarkHitLightTestReported(uint32_t revision);
+  void InvalidateHitLightTestToken();
   const char *GetClockBootId() const { return m_ClockBootId; }
   void InvalidateClockStart();
   SemaphoreHandle_t ClockMutex() const { return m_ClockMutex; }
@@ -84,6 +98,8 @@ public:
         mainType == EVENT_RED_CARD_RIGHT || mainType == EVENT_BLACK_CARD_LEFT ||
         mainType == EVENT_BLACK_CARD_RIGHT || mainType == EVENT_P_CARD)
       InvalidatePriorityToken();
+    if (mainType == EVENT_UW2F_TIMER)
+      InvalidateUW2FControlToken();
     if (m_StudentCounterMode &&
         (mainType == EVENT_SCORE_LEFT || mainType == EVENT_SCORE_RIGHT))
       return;
@@ -282,17 +298,39 @@ private:
     char bootId[33];
     char token[33];
     uint8_t periods;
+    uint8_t testSide;
   };
   bool CanStartRemotely();
   void RefreshClockStart();
   bool CanChangePriority();
   void RefreshPriorityToken();
+  bool CanControlUW2F();
+  void RefreshUW2FControlToken();
+  void RefreshPeriodControlToken();
+  void RefreshResetControlToken();
+  bool CanTestHitLights();
+  void RefreshHitLightTestToken();
   SemaphoreHandle_t m_ClockMutex = nullptr;
   QueueHandle_t m_ClockCommands = nullptr;
   ClockStartGate m_StartGate;
   ClockStartGate m_PriorityGate;
+  ClockStartGate m_UW2FControlGate;
+  ClockStartGate m_PeriodControlGate;
+  ClockStartGate m_ResetControlGate;
+  ClockStartGate m_HitLightTestGate;
+  PCardUndoHistory m_PCardUndoHistory;
   uint32_t m_PriorityRevision = 0;
   bool m_PriorityDisarmPending = true;
+  uint32_t m_UW2FControlRevision = 0;
+  bool m_UW2FControlDisarmPending = true;
+  uint32_t m_PeriodControlRevision = 0;
+  bool m_PeriodControlDisarmPending = true;
+  uint32_t m_ResetControlRevision = 0;
+  bool m_ResetControlDisarmPending = true;
+  uint32_t m_HitLightTestRevision = 0;
+  uint32_t m_HitLightTestLightRevision = 0;
+  bool m_HitLightTestDisarmPending = true;
+  uint32_t m_HitLightTestExpiresAt = 0;
   char m_ClockBootId[33] = {};
   uint32_t m_StartRevision = 0;
   uint32_t m_StartLightRevision = 0;

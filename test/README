@@ -36,10 +36,31 @@ of all existing match fields when adding the period total.
 Priority tests cover decoding, retained rejection, H/P eligibility predicates,
 draw/clear guards, distinct start/priority tokens, expiry/replay, and all priority
 report JSON fields. They do not execute the FreeRTOS event path.
+NEXT_PERIOD tests cover decoding, retained and missing-token rejection, H/P and
+stopped/unlocked eligibility, independent token use, expiry, replay, and
+invalidation. The clock throttle policy test verifies that period transitions
+bypass the normal delay. These tests do not execute the FSM transition, queue,
+UDP worker, or actual MQTT publication.
+RESET tests cover decoding, retained/missing-token rejection, independent token
+use, expiry, replay, and the stopped/unlocked H/P eligibility guard. They do not
+execute `ResetAll()` or verify its state publications on hardware.
+HIT_LIGHT_TEST tests cover side parsing, retained rejection, separate token use,
+expiry/replay/invalidation, and guards against running clocks or active hit
+lights. They do not execute lamp outputs or the one-second timeout on hardware;
+the command has no MQTT completion acknowledgment.
 Software END tests cover command decoding, retained delivery rejection, and the
 H/P + stopped + unlocked predicate. The handler queues the event and rechecks the
 canonical state and FSM timer in the UI event task; host tests do not emulate the
 FreeRTOS queue or concurrent hardware event timing.
+
+The same host control test checks the four UW2F command names, missing/invalid
+tokens, retained rejection, and independent one-use token expiry and replay.
+It also tests the P-card history's score-limit restoration, changed scores and
+timer, invalidation, one-use behavior, and symmetric/asymmetric card transitions.
+The actual timer reset/restore can also be exercised in a developer shell:
+	cl /nologo /EHsc /I test\host_mqtt_broker\uw2f_arduino /I src test\host_mqtt_broker\test_uw2f_timer.cpp src\UW2FTimer.cpp /Fo:%TEMP%\ /Fe:%TEMP%\fsm_uw2f_timer.exe
+	%TEMP%\fsm_uw2f_timer.exe
+These host tests do not execute the FSM's FreeRTOS queue or P-card undo.
 
 Outstanding hardware gates (not established by desktop tests or compilation):
 - Worst-case start/clock/state serialization completeness on real ESP32.
@@ -52,8 +73,27 @@ Outstanding hardware gates (not established by desktop tests or compilation):
 	clock untouched, invalidates the start token, and publishes the correct total.
 - Physical/web format cycling continues to work and reports periods; changing
 	between 2 and 3 reports even when the remaining match metadata is unchanged.
+- Verify period_control JSON completeness on the ESP32, heartbeat/reconnect,
+	guards, replay, expiry, and invalidation during local/automatic transitions.
+	For 2- and 3-period DE, verify NEXT_PERIOD and clock zero select a stopped 1:00
+	break, then a stopped 3:00 next period. Check clock, match, state, matrix,
+	and local/web behavior, including an immediate clock report even when a normal
+	clock report was just sent. Exercise UDP deferral and check worker stack margin.
+- Verify reset_control report, token expiry/replay, and rejection while running,
+	locked, W, or E. In a disposable bout, confirm RESET stops both clocks, sets
+	3:00/FIGHTING/current period 1, clears scores/cards/priority/overtime, preserves
+	period count, lights, weapon, and match identity, re-allows hits, releases the
+	protocol lock, and reports fresh clock/match/score/UW2F/state.
+- Verify light_test_control report and one-second left/right/both lamp pulse on
+	wired FPA, LED strip, and repeater/matrix. Confirm it leaves canonical lights,
+	score, timer, and hit counters unchanged, and restores real lights if a physical
+	hit occurs during the test pulse. Reject tests with an active signal or running
+	clock.
 - Software END from H/P while stopped and unlocked publishes E and apparatus END;
-	verify the app's subsequent ACK reaches W and only clears fencer/match identity.
+	verify the app's subsequent MQTT ACK clears priority on the matrix, publishes
+	`apparatus/score` priority N, reaches W, and clears fencer/match identity while
+	preserving numeric scores, cards, clock, and period format. Verify duplicate or
+	out-of-state ACK has no effect and Cyrano ACK followed by DISP still roundtrips.
 - Reject software END in W/F/E, while locked, while running, or when delivered
 	retained; duplicate END in E is a no-op. Confirm physical/web END remains unchanged.
 - Verify local END finalizes overtime once, publishes END, and remains compatible
@@ -61,6 +101,12 @@ Outstanding hardware gates (not established by desktop tests or compilation):
 - On hardware, verify complete worst-case priority JSON, heartbeat/reconnect,
 	H/P and locked/running guards, independent token replay and expiry, score/card/
 	bout invalidation, and external priority correction through to overtime logic.
+- Verify complete worst-case uw2f_control JSON on ESP32, heartbeat/reconnect,
+	H/P and stopped/unlocked guards, stale tokens, queued races, and canonical/FSM
+	mismatch rejection. Verify P-card and timer actions on the display and MQTT,
+	including zero-score undo, timer restore/reset, score limits/corrections, history
+	invalidation, and normal local P-card handling. Keep app controls disabled until
+	the hardware tests pass.
 
 No device was flashed as part of these software checks. Keep app Start disabled
 until the on-device gates pass. Existing flash-size mismatch warnings and the

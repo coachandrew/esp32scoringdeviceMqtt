@@ -8,7 +8,9 @@
 
 namespace ClockControlProtocol {
 
-enum class Command : uint8_t { BEGIN, START, HALT, END, SET_PERIOD_COUNT, PRIO_DRAW, PRIO_CLEAR };
+enum class Command : uint8_t { BEGIN, START, HALT, END, SET_PERIOD_COUNT, PRIO_DRAW, PRIO_CLEAR,
+                               P_CARD, P_CARD_UNDO, UW2F_RESTORE, UW2F_RESET, NEXT_PERIOD,
+                               RESET, HIT_LIGHT_TEST };
 enum class DecodeResult : uint8_t { ACCEPTED, REJECTED, OTHER };
 
 struct Request {
@@ -16,6 +18,7 @@ struct Request {
   char bootId[33] = {};
   char token[33] = {};
   uint8_t periods = 0;
+  uint8_t testSide = 0;
 };
 
 inline bool isPeriodCount(uint8_t periods) {
@@ -31,9 +34,20 @@ inline bool canEnd(bool haltOrPause, bool running, bool unlocked) {
   return haltOrPause && !running && unlocked;
 }
 
+inline bool throttleClockReport(bool periodTransition, uint32_t now,
+                                uint32_t nextReport) {
+  return !periodTransition && now < nextReport;
+}
+
 inline bool canChangePriority(bool haltOrPause, bool running, bool unlocked,
                               bool haltPending) {
   return haltOrPause && !running && unlocked && !haltPending;
+}
+
+inline bool canTestHitLights(bool haltOrPause, bool running, bool unlocked,
+                             bool haltPending, bool hitLightsActive) {
+  return canChangePriority(haltOrPause, running, unlocked, haltPending) &&
+         !hitLightsActive;
 }
 
 inline bool canApplyPriority(Command command, bool eligible, bool prioritySet) {
@@ -64,18 +78,35 @@ inline DecodeResult decode(const char *payload, size_t length, bool retained,
   else if (!strcmp(command, "SET_PERIOD_COUNT")) request.command = Command::SET_PERIOD_COUNT;
   else if (!strcmp(command, "PRIO_DRAW")) request.command = Command::PRIO_DRAW;
   else if (!strcmp(command, "PRIO_CLEAR")) request.command = Command::PRIO_CLEAR;
+  else if (!strcmp(command, "P_CARD")) request.command = Command::P_CARD;
+  else if (!strcmp(command, "P_CARD_UNDO")) request.command = Command::P_CARD_UNDO;
+  else if (!strcmp(command, "UW2F_RESTORE")) request.command = Command::UW2F_RESTORE;
+  else if (!strcmp(command, "UW2F_RESET")) request.command = Command::UW2F_RESET;
+  else if (!strcmp(command, "NEXT_PERIOD")) request.command = Command::NEXT_PERIOD;
+  else if (!strcmp(command, "RESET")) request.command = Command::RESET;
+  else if (!strcmp(command, "HIT_LIGHT_TEST")) request.command = Command::HIT_LIGHT_TEST;
   else return DecodeResult::OTHER;
   if (strcmp(document["protocol"] | "", "OPP2") ||
       strcmp(document["version"] | "", "1.0") ||
       !document["seq"].is<uint32_t>() || !document["ts"].is<uint64_t>())
     return DecodeResult::REJECTED;
-  if (request.command == Command::START || request.command == Command::PRIO_DRAW ||
-      request.command == Command::PRIO_CLEAR) {
+    if (request.command == Command::START || request.command == Command::PRIO_DRAW ||
+      request.command == Command::PRIO_CLEAR || request.command == Command::P_CARD ||
+      request.command == Command::P_CARD_UNDO || request.command == Command::UW2F_RESTORE ||
+      request.command == Command::UW2F_RESET || request.command == Command::NEXT_PERIOD ||
+      request.command == Command::RESET || request.command == Command::HIT_LIGHT_TEST) {
     const char *boot = document["boot_id"] | "";
     const char *token = document["token"] | "";
     if (!isIdentity(boot) || !isIdentity(token)) return DecodeResult::REJECTED;
     memcpy(request.bootId, boot, sizeof(request.bootId));
     memcpy(request.token, token, sizeof(request.token));
+  }
+  if (request.command == Command::HIT_LIGHT_TEST) {
+    const char *side = document["side"] | "";
+    if (!strcmp(side, "left")) request.testSide = 1;
+    else if (!strcmp(side, "right")) request.testSide = 2;
+    else if (!strcmp(side, "both")) request.testSide = 3;
+    else return DecodeResult::REJECTED;
   }
   if (request.command == Command::SET_PERIOD_COUNT) {
     if (!document["periods"].is<uint8_t>()) return DecodeResult::REJECTED;

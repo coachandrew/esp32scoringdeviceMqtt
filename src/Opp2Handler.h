@@ -15,6 +15,8 @@
 
 class UDPIOHandler;
 
+void RequestPeriodClockReport(FencingStateMachine *fsm, uint32_t timerEvent);
+
 /**
  * @brief Protocol selection for canonical state source
  *

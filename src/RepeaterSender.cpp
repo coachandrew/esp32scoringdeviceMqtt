@@ -182,6 +182,10 @@ void RepeaterSender::BroadcastHeartBeat()
 
 void RepeaterSender::update (FencingStateMachine *subject, uint32_t eventtype)
 {
+  const bool testLightEvent =
+      (eventtype & MAIN_TYPE_MASK) == EVENT_TEST_LIGHTS;
+  if (testLightEvent)
+    eventtype = EVENT_LIGHTS | (eventtype & DATA_24BIT_MASK);
   // Send message via ESP-NOW
   m_message.messagenumber = currentNewMessageCount++;
   m_message.event = eventtype;
@@ -195,7 +199,9 @@ void RepeaterSender::update (FencingStateMachine *subject, uint32_t eventtype)
       m_resendCount = 0;
       return;
   }
-  if(eventtype && MAIN_TYPE_MASK == EVENT_LIGHTS)
+  if (testLightEvent)
+    m_resendCount = 0;
+  else if(eventtype && MAIN_TYPE_MASK == EVENT_LIGHTS)
     m_resendCount = 7;
   else
     m_resendCount = MESSAGE_REPETITION_FACTOR;

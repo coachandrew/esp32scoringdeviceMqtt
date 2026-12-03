@@ -256,7 +256,7 @@ void AppSettings::handleGet(AsyncWebServerRequest *request) {
 
     html += "<form method='POST' action='/settings'>";
     html += "<input type='hidden' name='MQTTAction' value='savecloud'>";
-    html += "<div class='settings-row'><label>HiveMQ hostname</label>"
+    html += "<div class='settings-row'><label>MQTT broker hostname</label>"
             "<input type='text' name='MqttCloudHost' value='";
     if (hasCloud) html += String(cloud.host);
     html += "' maxlength='253'></div>";
@@ -270,6 +270,12 @@ void AppSettings::handleGet(AsyncWebServerRequest *request) {
     html += "' maxlength='128'></div>";
     html += "<div class='settings-row'><label>MQTT password</label>"
             "<input type='password' name='MqttCloudPassword' value='' maxlength='128'></div>";
+        html += "<div class='settings-row'><label>MQTT topic namespace prefix</label>"
+          "<input type='text' name='MqttTopicPrefix' value='";
+        if (hasCloud) html += String(cloud.topicPrefix);
+        html += "' maxlength='19' placeholder='/user/allezfencing'></div>";
+        html += "<p>Leave blank for standard OpenPiste topics. Example broker namespace: "
+          "<code>/user/allezfencing</code>.</p>";
     html += "<p style='color:#f5c542'>Stored unencrypted in device flash.</p>";
     html += "<button type='submit' class='atlas-btn atlas-wide'>Save Cloud and Restart</button>";
     html += "</form>";
@@ -291,6 +297,10 @@ void AppSettings::handleGet(AsyncWebServerRequest *request) {
               ? "openpiste/{club}/{piste}/{publisher}/{type}"
               : "openpiste/{piste_id}/{publisher}/{type}";
   html += "</p>";
+  html += "<p>MQTT topic namespace prefix: <code>";
+  html += MqttTopicConfig::namespacePrefix()[0]
+              ? MqttTopicConfig::namespacePrefix() : "(none)";
+  html += "</code></p>";
   html += "<form method='POST' action='/settings'>";
   html += "<input type='hidden' name='MQTTAction' value='topicformat'>";
   html += "<div class='settings-row'><label>Topic layout</label><select name='TopicFormat'>";
@@ -328,9 +338,13 @@ void AppSettings::handlePost(AsyncWebServerRequest *request) {
       String password = request->hasParam("MqttCloudPassword", true)
                             ? request->getParam("MqttCloudPassword", true)->value()
                             : "";
+      String topicPrefix = request->hasParam("MqttTopicPrefix", true)
+               ? request->getParam("MqttTopicPrefix", true)->value()
+               : "";
       uint16_t port = parseBrokerPort(portText.c_str());
       saved = MqttCloudConfig::saveCloudProfile(host.c_str(), port,
-                                                username.c_str(), password.c_str());
+                    username.c_str(), password.c_str(),
+                    topicPrefix.c_str());
     } else if (action == "cloud") {
       saved = MqttCloudConfig::selectCloudProfile();
     } else if (action == "local") {

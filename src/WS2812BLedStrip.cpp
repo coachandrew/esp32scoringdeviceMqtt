@@ -391,6 +391,11 @@ void WS2812B_LedStrip::startAnimation(uint32_t eventtype) {
 void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
   uint32_t event_data = eventtype & SUB_TYPE_MASK;
   uint32_t maineventtype = eventtype & MAIN_TYPE_MASK;
+  if (maineventtype == EVENT_TEST_LIGHTS) {
+    const uint32_t outputEvent = EVENT_LIGHTS | event_data;
+    xQueueSend(queue, &outputEvent, portMAX_DELAY);
+    return;
+  }
   if (EVENT_LIGHTS == maineventtype) {
     // SetLedStatus(event_data);
     xQueueSend(queue, &eventtype, portMAX_DELAY);

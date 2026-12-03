@@ -329,6 +329,9 @@ void FPA422Handler::update(FencingStateMachine *subject, uint32_t eventtype) {
   case EVENT_LIGHTS:
     ProcessLightsChange(eventtype);
     break;
+  case EVENT_TEST_LIGHTS:
+    ProcessLightsChange(EVENT_LIGHTS | event_data);
+    break;
   case EVENT_WEAPON:
     switch (event_data) {
 

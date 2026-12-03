@@ -17,6 +17,7 @@ class UW2FTimer
         void Reset();
         void RestorePreviousState(){m_TotalTime = m_TotalTime_backup;};
         void Seed(long totalTimeMs) { m_TotalTime = totalTimeMs; }
+        long GetStoppedTimeMillis() const { return m_TotalTime; }
         long GetIntermediateTime();
 
 

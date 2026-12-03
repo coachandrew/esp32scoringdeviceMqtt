@@ -1,5 +1,6 @@
 #include "ClockStartGate.h"
 #include "ClockControlProtocol.h"
+#include "PCardUndoHistory.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -7,6 +8,44 @@ static_assert(ARDUINOJSON_VERSION_MAJOR == 6,
               "Clock wire tests must use the firmware's pinned ArduinoJson 6");
 
 int main() {
+  PCardUndoHistory history;
+  PCardUndoHistory::Snapshot before = {15, 3, 0, 0, 12500};
+  PCardUndoHistory::Snapshot after = {15, 4, 2, 2, 0};
+  PCardUndoHistory::Snapshot restored = {};
+  assert(!history.consume(after, restored));
+  history.record(before, after);
+  assert(history.matches(after));
+  PCardUndoHistory::Snapshot corrected = {14, 4, 2, 2, 0};
+  assert(!history.consume(corrected, restored));
+  corrected = {15, 4, 2, 2, 1};
+  assert(!history.consume(corrected, restored));
+  assert(history.consume(after, restored));
+  assert(restored.scoreLeft == 15 && restored.scoreRight == 3);
+  assert(restored.cardLeft == 0 && restored.cardRight == 0);
+  assert(restored.timerMs == 12500);
+  assert(!history.consume(after, restored));
+  history.record(before, after);
+  history.invalidate();
+  assert(!history.consume(after, restored));
+  before = {15, 4, 2, 2, 0};
+  after = {15, 4, 4, 4, 0};
+  history.record(before, after);
+  assert(history.consume(after, restored));
+  assert(restored.scoreLeft == 15 && restored.scoreRight == 4);
+  assert(restored.cardLeft == 2 && restored.cardRight == 2);
+  assert(restored.timerMs == 0);
+  before = {15, 4, 0, 2, 0};
+  after = {15, 5, 2, 2, 0};
+  history.record(before, after);
+  assert(!history.consume(after, restored));
+  before = {3, 3, 0, 0, 0};
+  after = {5, 4, 2, 2, 0};
+  history.record(before, after);
+  assert(!history.consume(after, restored));
+  after = {4, 4, 2, 2, 1};
+  history.record(before, after);
+  assert(!history.consume(after, restored));
+
   ClockStartGate gate;
   assert(ClockStartGate::eligible(true, true, false, false, true, false, false));
   assert(!ClockStartGate::eligible(false, true, false, false, true, false, false));
@@ -34,6 +73,9 @@ int main() {
   assert(!gate.consume(boot, boot, token, 0x11U, true));
 
   using namespace ClockControlProtocol;
+  assert(throttleClockReport(false, 500, 1000));
+  assert(!throttleClockReport(true, 500, 1000));
+  assert(!throttleClockReport(false, 1000, 1000));
   Request request;
   const std::string start = std::string(
       "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":4294967295,"
@@ -48,6 +90,57 @@ int main() {
     assert(decode(command.c_str(), command.size(), false, request) == DecodeResult::ACCEPTED);
     assert(decode(command.c_str(), command.size(), true, request) == DecodeResult::REJECTED);
   }
+  const char *uw2fNames[] = {"P_CARD", "P_CARD_UNDO", "UW2F_RESTORE", "UW2F_RESET"};
+  const Command uw2fCommands[] = {Command::P_CARD, Command::P_CARD_UNDO,
+                                  Command::UW2F_RESTORE, Command::UW2F_RESET};
+  for (size_t index = 0; index < 4; ++index) {
+    const char *name = uw2fNames[index];
+    const std::string prefix = std::string("{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,\"command\":\"") + name + "\"";
+    const std::string command = prefix + ",\"boot_id\":\"" + boot + "\",\"token\":\"" + token + "\"}";
+    assert(decode(command.c_str(), command.size(), false, request) == DecodeResult::ACCEPTED);
+    assert(request.command == uw2fCommands[index]);
+    assert(decode(command.c_str(), command.size(), true, request) == DecodeResult::REJECTED);
+    const std::string missingToken = prefix + "}";
+    assert(decode(missingToken.c_str(), missingToken.size(), false, request) == DecodeResult::REJECTED);
+    const std::string invalidToken = prefix + ",\"boot_id\":\"" + boot + "\",\"token\":\"wrong\"}";
+    assert(decode(invalidToken.c_str(), invalidToken.size(), false, request) == DecodeResult::REJECTED);
+  }
+  const std::string nextPeriod = std::string(
+      "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,"
+      "\"command\":\"NEXT_PERIOD\",\"boot_id\":\"") + boot + "\",\"token\":\"" + token + "\"}";
+  assert(decode(nextPeriod.c_str(), nextPeriod.size(), false, request) == DecodeResult::ACCEPTED);
+  assert(request.command == Command::NEXT_PERIOD);
+  assert(decode(nextPeriod.c_str(), nextPeriod.size(), true, request) == DecodeResult::REJECTED);
+  const char *nextPeriodMissingToken =
+      "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,\"command\":\"NEXT_PERIOD\"}";
+  assert(decode(nextPeriodMissingToken, strlen(nextPeriodMissingToken), false, request) == DecodeResult::REJECTED);
+    const std::string resetCommand = std::string(
+      "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,"
+      "\"command\":\"RESET\",\"boot_id\":\"") + boot + "\",\"token\":\"" + token + "\"}";
+    assert(decode(resetCommand.c_str(), resetCommand.size(), false, request) == DecodeResult::ACCEPTED);
+    assert(request.command == Command::RESET);
+    assert(decode(resetCommand.c_str(), resetCommand.size(), true, request) == DecodeResult::REJECTED);
+    const char *resetMissingToken =
+      "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,\"command\":\"RESET\"}";
+    assert(decode(resetMissingToken, strlen(resetMissingToken), false, request) == DecodeResult::REJECTED);
+    const std::string testLightPrefix = std::string(
+        "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,"
+        "\"command\":\"HIT_LIGHT_TEST\",\"boot_id\":\"") + boot + "\",\"token\":\"" + token + "\"";
+    for (const char *side : {"left", "right", "both"}) {
+      const std::string testLightCommand = testLightPrefix + ",\"side\":\"" + side + "\"}";
+      assert(decode(testLightCommand.c_str(), testLightCommand.size(), false, request) == DecodeResult::ACCEPTED);
+      assert(request.command == Command::HIT_LIGHT_TEST);
+      assert(request.testSide == (!strcmp(side, "left") ? 1 : !strcmp(side, "right") ? 2 : 3));
+      assert(decode(testLightCommand.c_str(), testLightCommand.size(), true, request) == DecodeResult::REJECTED);
+    }
+    const std::string invalidSide = testLightPrefix + ",\"side\":\"center\"}";
+    assert(decode(invalidSide.c_str(), invalidSide.size(), false, request) == DecodeResult::REJECTED);
+    assert(canTestHitLights(true, false, true, false, false));
+    assert(!canTestHitLights(false, false, true, false, false));
+    assert(!canTestHitLights(true, true, true, false, false));
+    assert(!canTestHitLights(true, false, false, false, false));
+    assert(!canTestHitLights(true, false, true, true, false));
+    assert(!canTestHitLights(true, false, true, false, true));
   assert(canChangePriority(true, false, true, false));
   assert(!canChangePriority(false, false, true, false));
   assert(!canChangePriority(true, true, true, false));
@@ -72,6 +165,73 @@ int main() {
   assert(startGate.remaining(102) > 0);
   priorityGate.issue(priorityToken, 100);
   assert(!priorityGate.consume(boot, boot, priorityToken, 30100, true));
+  ClockStartGate uw2fGate;
+  const char *uw2fToken = "22222222222222222222222222222222";
+  uw2fGate.issue(uw2fToken, 100);
+  assert(!uw2fGate.consume(boot, boot, token, 101, true));
+  assert(!uw2fGate.consume(boot, boot, priorityToken, 101, true));
+  assert(!uw2fGate.consume(boot, boot, uw2fToken, 101, false));
+  assert(uw2fGate.consume(boot, boot, uw2fToken, 101, true));
+  assert(!uw2fGate.consume(boot, boot, uw2fToken, 102, true));
+  uw2fGate.issue(uw2fToken, 100);
+  assert(!uw2fGate.consume(boot, boot, uw2fToken, 30100, true));
+  ClockStartGate periodGate;
+  const char *periodToken = "33333333333333333333333333333333";
+  periodGate.issue(periodToken, 100);
+  assert(!periodGate.consume(boot, boot, token, 101, true));
+  assert(!periodGate.consume(boot, boot, priorityToken, 101, true));
+  assert(!periodGate.consume(boot, boot, uw2fToken, 101, true));
+  assert(!periodGate.consume(boot, "wrong", periodToken, 101, true));
+  assert(!periodGate.consume(boot, boot, periodToken, 101,
+                             canChangePriority(true, true, true, false)));
+  assert(!periodGate.consume(boot, boot, periodToken, 101,
+                             canChangePriority(true, false, false, false)));
+  assert(!periodGate.consume(boot, boot, periodToken, 101,
+                             canChangePriority(false, false, true, false)));
+  assert(periodGate.consume(boot, boot, periodToken, 101,
+                            canChangePriority(true, false, true, false)));
+  assert(!periodGate.consume(boot, boot, periodToken, 102, true));
+  periodGate.issue(periodToken, 100);
+  assert(!periodGate.consume(boot, boot, periodToken, 30100, true));
+  periodGate.issue(periodToken, 100);
+  periodGate.invalidate();
+  assert(!periodGate.consume(boot, boot, periodToken, 101, true));
+  ClockStartGate resetGate;
+  const char *resetToken = "44444444444444444444444444444444";
+  resetGate.issue(resetToken, 100);
+  assert(!resetGate.consume(boot, boot, periodToken, 101, true));
+  assert(!resetGate.consume(boot, boot, resetToken, 101,
+                            canChangePriority(true, true, true, false)));
+  assert(!resetGate.consume(boot, boot, resetToken, 101,
+                            canChangePriority(true, false, false, false)));
+  assert(!resetGate.consume(boot, boot, resetToken, 101,
+                            canChangePriority(false, false, true, false)));
+  assert(resetGate.consume(boot, boot, resetToken, 101,
+                           canChangePriority(true, false, true, false)));
+  assert(!resetGate.consume(boot, boot, resetToken, 102, true));
+  resetGate.issue(resetToken, 100);
+  assert(!resetGate.consume(boot, boot, resetToken, 30100, true));
+  resetGate.issue(resetToken, 100);
+  resetGate.invalidate();
+  assert(!resetGate.consume(boot, boot, resetToken, 101, true));
+  ClockStartGate hitLightGate;
+  const char *hitLightToken = "55555555555555555555555555555555";
+  hitLightGate.issue(hitLightToken, 100);
+  assert(!hitLightGate.consume(boot, boot, resetToken, 101, true));
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 101,
+                               canTestHitLights(true, true, true, false, false)));
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 101,
+                               canTestHitLights(true, false, false, false, false)));
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 101,
+                               canTestHitLights(true, false, true, false, true)));
+  assert(hitLightGate.consume(boot, boot, hitLightToken, 101,
+                              canTestHitLights(true, false, true, false, false)));
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 102, true));
+  hitLightGate.issue(hitLightToken, 100);
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 30100, true));
+  hitLightGate.issue(hitLightToken, 100);
+  hitLightGate.invalidate();
+  assert(!hitLightGate.consume(boot, boot, hitLightToken, 101, true));
   const char *halt = "{\"protocol\":\"OPP2\",\"version\":\"1.0\",\"seq\":1,\"ts\":0,\"command\":\"HALT\"}";
   assert(decode(halt, strlen(halt), false, request) == DecodeResult::ACCEPTED);
   assert(request.command == Command::HALT);

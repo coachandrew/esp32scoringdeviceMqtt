@@ -221,6 +221,12 @@ Examples in the message sections below use the legacy layout unless stated
 otherwise. To form a club-namespaced equivalent, insert `{club_id}/{piste_number}`
 in place of `{piste_id}`.
 
+A deployment may prepend a broker-specific namespace, for example
+`/user/allezfencing/openpiste/...`. This prefix is outside the OPP2 topic layout
+and payload schema. Configure the same prefix on every participant using that
+broker; the default is empty. Apparatus strips the configured prefix on receipt
+before validating and dispatching the normal OpenPiste topic.
+
 Changing layouts does not automatically delete retained messages under the
 previous layout. Before switching back, account for the possibility that old
 retained state may be delivered during boot recovery.
@@ -276,9 +282,13 @@ openpiste/+/apparatus/connection      # connection status from all pistes
 | `connection` | apparatus | 1 | Yes | On connection or disconnection (including LWT) |
 | `state` | apparatus | 1 | Yes | On apparatus state change |
 | `start` | apparatus | 1 | Yes | On clock-start eligibility/token change; every 5 s while armed |
+| `period_control` | apparatus | 1 | Yes | On next-period eligibility/token change; every 5 s while armed |
+| `reset_control` | apparatus | 1 | Yes | On full-reset eligibility/token change; every 5 s while armed |
+| `light_test_control` | apparatus | 1 | Yes | On test-light eligibility/token change; every 5 s while armed |
 | `fencers` | software | 1 | No | On fencer, coach, or referee identity change |
 | `match` | software | 1 | No | On match or competition metadata change |
 | `uw2f` | apparatus | 1 | Yes | On UW2F timer or P-card change |
+| `uw2f_control` | apparatus | 1 | Yes | On UW2F control eligibility/token change; every 5 s while armed |
 | `uw2f` | software | 1 | **No** | At match initialisation (resets passivity timer) |
 | `medical` | apparatus | 1 | Yes | On medical timeout event or timer update |
 | `video_review` | apparatus or software | 1 | Yes | On video review request or resolution |
@@ -947,10 +957,14 @@ Published when a control event occurs. This topic is bidirectional — it carrie
 | `"BEGIN"` | remote or software | Begin the bout (W to H), leaving the clock stopped |
 | `"CLOCK_START"` | software | Start the clock with the current one-use start token |
 | `"SET_PERIOD_COUNT"` | software | Select 1, 2, 3, or 9 periods; see Section 19.2 |
+| `"NEXT_PERIOD"` | software | Advance using a one-use period token; see Section 19.6 |
 | `"PRIO_DRAW"` | software | Draw priority using a one-use priority token; see Section 19.4 |
 | `"PRIO_CLEAR"` | software | Clear priority using a one-use priority token; see Section 19.4 |
+| `"P_CARD"`, `"P_CARD_UNDO"` | software | Apply or undo the local P-card action; see Section 19.5 |
+| `"UW2F_RESTORE"`, `"UW2F_RESET"` | software | Restore or reset the passivity timer; see Section 19.5 |
 | `"HALT"` | remote or software | Call halt; software HALT explicitly stops clock and UW2F |
-| `"RESET"` | remote | Reset the apparatus |
+| `"RESET"` | remote or software extension | Full apparatus/bout reset; software requires a one-use reset token |
+| `"HIT_LIGHT_TEST"` | software | Test red/green output lights for one second without simulating a hit |
 | `"VALIDATE"` | remote | Confirm end of match |
 
 Additional command values may be defined in future revisions without a protocol version change.
@@ -1091,9 +1105,12 @@ the queued event. END in W, F, or E, while locked, or while the clock is running
 has no effect. A duplicate in E is a no-op. On acceptance, the apparatus
 finalizes any overtime result, transitions to E, publishes `apparatus/state`,
 and publishes the normal `apparatus/control` END event. It does not transition
-directly to W. Software sends ACK only after recording the result; the existing
-E-to-W ACK path then clears fencer/match identity but preserves score, cards,
-clock, and period format. RESET and VALIDATE semantics are unchanged.
+directly to W. Software sends ACK only after recording the result. A MQTT ACK
+processed while in E clears priority to `N`, emits the priority-clear event for
+local displays, publishes `apparatus/score`, and then moves to W and clears
+fencer/match identity. It preserves the numeric scores, cards, clock, and period
+format. MQTT ACK received outside E has no effect; the existing Cyrano ACK path
+remains unchanged. RESET and VALIDATE semantics are unchanged.
 
 ---
 
@@ -1137,6 +1154,143 @@ the remaining TTL, and require a different token after an action. A fresh live
 `apparatus/score` confirms observed priority, not the execution of a particular
 command; use 'Not confirmed' on timeout. A token is not authentication: broker
 ACLs are required to authorize the software publisher.
+
+---
+
+### 19.5 Software UW2F control extension
+
+The apparatus publishes `apparatus/uw2f_control` in the selected topic layout,
+QoS 1, retained. It has the same `protocol`, `version`, `seq`, `ts`, `boot_id`,
+`token`, `armed`, and `ttl_ms` fields as `apparatus/start`. Its independent
+128-bit token is valid for 30 seconds; while armed, reports are refreshed about
+every 5 seconds with decreasing TTL. Disarmed reports have an empty token and
+zero TTL. Applications must use a live report from the current boot, discard it
+on disconnect, and never treat a retained replay as live availability.
+
+`software/control` accepts `P_CARD`, `P_CARD_UNDO`, `UW2F_RESTORE`, and
+`UW2F_RESET` with QoS 1, non-retained, the common control fields, and the
+current UW2F control `boot_id` and `token`. The FSM rechecks eligibility and
+consumes the token under its control lock before executing. The bout must be H
+or P, the main clock and UW2F timer stopped, and the UI unlocked. Canonical and
+FSM scores, P-cards, and whole-second UW2F time must agree; a mismatch leaves
+the control disarmed. Changes to the bout, match, clock, score, cards, timer,
+lights, or UI invalidate the token. Wrong, expired, used, retained, or
+ineligible requests have no effect.
+
+`P_CARD` invokes the existing local action. The FSM records one eligible
+symmetric P-card action, including the scores, P-cards, and exact stopped UW2F
+time before and after the action. `P_CARD_UNDO` restores those recorded values
+only when the record is still valid and the current values match its result.
+Only 0/0 to 2/2 and 2/2 to 4/4 actions are recorded; a state correction, other
+relevant event, reset, restart, or a further action can invalidate or replace
+the record. An undo without a matching record is ignored. The record is one
+level only, so undoing a second P-card does not also enable an earlier undo.
+The physical/web undo keeps its existing behavior.
+
+`UW2F_RESTORE` restores the timer's single saved value without starting it. `UW2F_RESET`
+stops and zeros the timer without changing scores or cards; it saves the
+previous timer value only if nonzero, so resetting zero retains the older saved
+value. Changes use the usual `apparatus/uw2f` and `apparatus/score` reports;
+no-op actions may not produce either report. A fresh report shows observed
+state, not proof of execution of a particular request.
+
+Remote undo restores the recorded scores rather than assuming a touch was
+awarded, including when a score was already at its limit. History is held only
+in RAM and is not restored after reboot. Keep app P-card controls disabled until
+the hardware tests pass. Tokens do not authenticate publishers; use broker ACLs.
+
+---
+
+### 19.6 Software next-period extension
+
+The apparatus publishes `apparatus/period_control` in the selected topic layout,
+QoS 1, retained, with the same `protocol`, `version`, `seq`, `ts`, `boot_id`,
+`token`, `armed`, and `ttl_ms` fields as `apparatus/start`. The separate random
+128-bit token is valid for 30 seconds; while armed, the report is refreshed about
+every 5 seconds with decreasing TTL. Disarmed reports have an empty token and
+zero TTL. Applications must use a live report from the current boot, discard it
+on disconnect, and never treat a retained replay as live availability.
+
+`software/control` accepts `NEXT_PERIOD` at QoS 1, non-retained, with the common
+control fields and the current period report's `boot_id` and `token`. The FSM
+rechecks H/P, stopped clock, unlocked UI, and pending HALT before atomically
+consuming the token and invoking the existing local next-period action. The token
+is invalidated by bout, match, timer, score, card, priority, light, or UI changes.
+Wrong, expired, used, retained, or ineligible requests have no effect.
+
+In two- or three-period DE, advancing from a non-final fighting period selects a
+stopped 1:00 break; advancing from that break selects the next stopped 3:00
+period. Starting either clock is separate. At the final fighting period, the
+existing local logic selects overtime for a tie or marks the internal timer state
+as ended otherwise; the team format has different behavior. The same transition
+logic is also invoked automatically at clock zero.
+
+Observe `apparatus/clock`, `apparatus/match`, and `apparatus/state`; these are
+state observations, not command acknowledgments. No-op actions may not produce
+fresh reports. A period transition bypasses the normal clock-report throttle and
+requests a report of the new clock time. UDP-origin requests are deferred to a
+worker and may be coalesced to the latest clock state. MQTT clock reports are
+QoS 0, so delivery is not guaranteed. A timeout is "Not confirmed". Keep the
+app's next-period control disabled until hardware tests pass. Tokens do not
+authenticate publishers; use broker ACLs.
+
+---
+
+### 19.7 Software full reset extension
+
+The apparatus publishes `apparatus/reset_control` in the selected topic layout,
+QoS 1, retained, using the same fields as `apparatus/start`:
+`protocol`, `version`, `seq`, `ts`, `boot_id`, `token`, `armed`, and `ttl_ms`.
+It uses an independent random 128-bit token, valid for 30 seconds, with a
+roughly 5-second heartbeat while armed. Disarmed reports have an empty token and
+zero TTL. Applications must use a live report from the current boot and discard
+it on disconnect.
+
+`software/control` accepts `RESET` with QoS 1, non-retained, the common control
+fields, and the current reset report's `boot_id` and `token`. The FSM rechecks
+eligibility and consumes the token under its clock-control lock. Reset is
+eligible only in H or P, with the main clock stopped, UI unlocked, and no remote
+HALT pending. A wrong, expired, used, retained, or ineligible request has no
+effect. Accepted reset runs the same `ResetAll()` operation as the local/OPRCP
+Reset button and releases the OPP2 auto-detected input-protocol lock.
+
+This is a full reset, not a P-card-only clear. It stops and resets the main and
+UW2F timers, sets the main clock to 3:00, resets internal timer state to FIGHTING,
+sets current period to 1 while preserving the configured period count, clears
+both scores, all cards including P-cards, priority, and overtime result, resets
+student hit counters and pending Auto Epee exchanges, and re-allows sensor hits.
+It leaves lights, weapon, fencer/match identity, and configured period count
+unchanged. The app SHOULD require explicit confirmation before publishing and
+confirm only from fresh apparatus reports; publish success is not execution
+confirmation. Tokens do not authenticate publishers; broker ACLs are required.
+
+---
+
+### 19.8 Software hit-light test extension
+
+The apparatus publishes `apparatus/light_test_control` in the selected topic
+layout, QoS 1, retained, using the same fields as `apparatus/start`:
+`protocol`, `version`, `seq`, `ts`, `boot_id`, `token`, `armed`, and `ttl_ms`.
+It uses an independent one-use random 128-bit token, valid for 30 seconds, with
+a roughly 5-second heartbeat while armed. Disarmed reports have an empty token
+and zero TTL.
+
+`software/control` accepts `HIT_LIGHT_TEST` at QoS 1, non-retained, with the
+common control fields, current report `boot_id`/`token`, and `side` set to
+`"left"`, `"right"`, or `"both"`. At execution the FSM rechecks H/P, stopped
+clock, unlocked UI, no pending HALT, and no active hit/off-target lights, then
+consumes the token. Wrong, expired, used, retained, malformed, or ineligible
+requests have no effect. Firmware emits an output-only one-second red/green
+pulse and then restores the current physical light output.
+
+The test event does not modify FSM lights, scores, clock, hit counters, or the
+canonical `apparatus/lights` state, and it does not create a blade-contact event.
+It is for supervised lamp/display checks only, not for simulating a fencing hit.
+There is no command-completion acknowledgment; the app must not claim the lamp
+pulse was confirmed from token availability or MQTT publish success. Verify the
+wired display, LED strip, repeater/matrix outputs, and pulse expiry on the target
+hardware before enabling the app control. Tokens are not authentication; broker
+ACLs are required.
 
 ---
 

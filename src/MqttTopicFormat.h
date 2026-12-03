@@ -37,6 +37,51 @@ inline bool isValidClubId(const char *text) {
   return text[index] != '\0' || reserved[index] != '\0';
 }
 
+inline bool isValidNamespacePrefix(const char *prefix) {
+  if (!prefix) return false;
+  if (!*prefix) return true;
+  const size_t length = strlen(prefix);
+  if (length > 19 || prefix[0] != '/' || prefix[length - 1] == '/')
+    return false;
+  size_t segmentLength = 0;
+  for (size_t index = 1; index < length; ++index) {
+    if (prefix[index] == '/') {
+      if (!segmentLength) return false;
+      segmentLength = 0;
+    } else if (isSegmentCharacter(prefix[index])) {
+      if (++segmentLength > 32) return false;
+    } else {
+      return false;
+    }
+  }
+  return segmentLength != 0;
+}
+
+inline bool applyNamespacePrefix(const char *prefix, const char *topic,
+                                 char *output, size_t outputSize) {
+  if (!isValidNamespacePrefix(prefix) || !topic || !*topic || !output ||
+      outputSize == 0) return false;
+  const int written = *prefix
+      ? snprintf(output, outputSize, "%s/%s", prefix, topic)
+      : snprintf(output, outputSize, "%s", topic);
+  return written > 0 && static_cast<size_t>(written) < outputSize;
+}
+
+inline bool removeNamespacePrefix(const char *prefix, const char *topic,
+                                  char *output, size_t outputSize) {
+  if (!isValidNamespacePrefix(prefix) || !topic || !output || outputSize == 0)
+    return false;
+  const char *normalized = topic;
+  if (*prefix) {
+    const size_t prefixLength = strlen(prefix);
+    if (strncmp(topic, prefix, prefixLength) != 0 || topic[prefixLength] != '/')
+      return false;
+    normalized = topic + prefixLength + 1;
+  }
+  const int written = snprintf(output, outputSize, "%s", normalized);
+  return written > 0 && static_cast<size_t>(written) < outputSize;
+}
+
 inline bool build(bool clubFormat, const char *club, const char *pisteNumber,
                   const char *legacyPiste, const char *publisher,
                   const char *messageType, char *output, size_t outputSize) {

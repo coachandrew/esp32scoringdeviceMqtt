@@ -15,6 +15,13 @@ int main() {
 	assert(MqttTopicFormat::isValidClubId("club_12"));
 	assert(!MqttTopicFormat::isValidClubId("_provision"));
 	assert(!MqttTopicFormat::isValidClubId("_PROVISION"));
+	assert(MqttTopicFormat::isValidNamespacePrefix(""));
+	assert(MqttTopicFormat::isValidNamespacePrefix("/user/allezfencing"));
+	assert(!MqttTopicFormat::isValidNamespacePrefix("user/allezfencing"));
+	assert(!MqttTopicFormat::isValidNamespacePrefix("/user//allezfencing"));
+	assert(!MqttTopicFormat::isValidNamespacePrefix("/user/allezfencing/"));
+	assert(!MqttTopicFormat::isValidNamespacePrefix("/user/allezfencing/#"));
+	assert(!MqttTopicFormat::isValidNamespacePrefix("/user/allez?fencing"));
 	assert(!isValidBrokerHost(""));
 	assert(!isValidBrokerHost("mqtts://broker.example.com"));
 	assert(!isValidBrokerHost("broker.example.com:8883"));
@@ -47,6 +54,19 @@ int main() {
 	assert(MqttTopicFormat::normalizeIncoming(true, "club-a", "1", topic,
 																						normalized, sizeof(normalized)));
 	assert(strcmp(normalized, "openpiste/1/apparatus/score") == 0);
+	char mqttGoTopic[128];
+	assert(MqttTopicFormat::applyNamespacePrefix("/user/allezfencing", topic,
+																	 mqttGoTopic, sizeof(mqttGoTopic)));
+	assert(strcmp(mqttGoTopic,
+					"/user/allezfencing/openpiste/club-a/1/apparatus/score") == 0);
+	char strippedTopic[128];
+	assert(MqttTopicFormat::removeNamespacePrefix("/user/allezfencing",
+																	 mqttGoTopic, strippedTopic,
+																	 sizeof(strippedTopic)));
+	assert(strcmp(strippedTopic, topic) == 0);
+	assert(!MqttTopicFormat::removeNamespacePrefix("/user/allezfencing",
+																	 "/user/other/openpiste/club-a/1/apparatus/score",
+																	 strippedTopic, sizeof(strippedTopic)));
 	assert(!MqttTopicFormat::normalizeIncoming(true, "club-b", "1", topic,
 																						 normalized, sizeof(normalized)));
 	assert(!MqttTopicFormat::normalizeIncoming(true, "club-a", "2", topic,

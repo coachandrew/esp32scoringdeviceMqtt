@@ -1,5 +1,6 @@
 #include "MqttCloudConfig.h"
 #include "MqttBrokerValidation.h"
+#include "MqttTopicFormat.h"
 #include "FlashWriteGuard.h"
 #include "AtlasAsyncMqttClient.h"
 #include <Arduino.h>
@@ -10,7 +11,8 @@ namespace MqttCloudConfig {
 namespace {
 
 enum class Step : uint8_t {
-  COMMAND, HOST, PORT, USERNAME, PASSWORD, SAVE, SELECT_CLOUD, SELECT_LOCAL
+  COMMAND, HOST, PORT, USERNAME, PASSWORD, TOPIC_PREFIX, SAVE, SELECT_CLOUD,
+  SELECT_LOCAL
 };
 
 constexpr uint32_t SETUP_TIMEOUT_MS = 120000;
@@ -54,9 +56,11 @@ bool loadSettings(uint8_t profile, Settings &result) {
   result.port = preferences.getUShort("port", 0);
   preferences.getString("username", result.username, sizeof(result.username));
   preferences.getString("password", result.password, sizeof(result.password));
+  preferences.getString("topicPrefix", result.topicPrefix, sizeof(result.topicPrefix));
   preferences.end();
   const bool valid = isValidBrokerHost(result.host) && result.port != 0 &&
-                     result.username[0] != '\0' && result.password[0] != '\0';
+                     result.username[0] != '\0' && result.password[0] != '\0' &&
+                     MqttTopicFormat::isValidNamespacePrefix(result.topicPrefix);
   if (!valid) wipe(&result, sizeof(result));
   return valid;
 }
@@ -79,7 +83,8 @@ bool saveCloudProfileSettings() {
       preferences.putString("host", draftSettings.host) == strlen(draftSettings.host) &&
       preferences.putUShort("port", draftSettings.port) == sizeof(uint16_t) &&
       preferences.putString("username", draftSettings.username) == strlen(draftSettings.username) &&
-      preferences.putString("password", draftSettings.password) == strlen(draftSettings.password);
+      preferences.putString("password", draftSettings.password) == strlen(draftSettings.password) &&
+      preferences.putString("topicPrefix", draftSettings.topicPrefix) == strlen(draftSettings.topicPrefix);
   preferences.end();
   if (!saved) return false;
 
@@ -157,6 +162,15 @@ void processLine() {
       break;
     }
     memcpy(draftSettings.password, input, inputLength + 1);
+    Serial.println("MQTT topic namespace prefix (blank for standard OpenPiste topics):");
+    step = Step::TOPIC_PREFIX;
+    break;
+  case Step::TOPIC_PREFIX:
+    if (!MqttTopicFormat::isValidNamespacePrefix(input)) {
+      Serial.println("Invalid prefix; use /user/account or leave blank:");
+      break;
+    }
+    memcpy(draftSettings.topicPrefix, input, inputLength + 1);
     Serial.println("Type SAVE to store the unencrypted cloud credentials and restart:");
     step = Step::SAVE;
     break;
@@ -247,10 +261,12 @@ void pollSerial() {
 }
 
 bool saveCloudProfile(const char *host, uint16_t port,
-                      const char *username, const char *password) {
+            const char *username, const char *password,
+            const char *topicPrefix) {
   if (!host || !isValidBrokerHost(host) || port == 0 || port > 65535U ||
       !username || !*username || strlen(username) >= sizeof(draftSettings.username) ||
-      !password || !*password || strlen(password) >= sizeof(draftSettings.password)) {
+    !password || !*password || strlen(password) >= sizeof(draftSettings.password) ||
+    !MqttTopicFormat::isValidNamespacePrefix(topicPrefix)) {
     return false;
   }
   wipe(&draftSettings, sizeof(draftSettings));
@@ -258,6 +274,7 @@ bool saveCloudProfile(const char *host, uint16_t port,
   draftSettings.port = port;
   strlcpy(draftSettings.username, username, sizeof(draftSettings.username));
   strlcpy(draftSettings.password, password, sizeof(draftSettings.password));
+  strlcpy(draftSettings.topicPrefix, topicPrefix, sizeof(draftSettings.topicPrefix));
   const bool saved = saveCloudProfileSettings();
   wipe(&draftSettings, sizeof(draftSettings));
   return saved;
