@@ -11,6 +11,14 @@ typedef struct struct_message {
 #define FULL_STATUS_REPETITION_PERIOD 1021
 #define MESSAGE_REPETITION_FACTOR 4
 
+struct __attribute__((packed)) EspNowRemoteCommand {
+  uint32_t magic;
+  uint32_t sequence;
+  uint32_t pisteId;
+  uint32_t eventType;
+};
+#define ESPNOW_REMOTE_COMMAND_MAGIC 0x4F505245UL
+
 struct __attribute__((packed)) MatrixNameMessage {
   uint8_t version;
   uint8_t present;

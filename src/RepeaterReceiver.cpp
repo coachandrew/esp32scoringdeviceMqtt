@@ -5,6 +5,7 @@
 #include "esp_wifi.h"
 #include <Preferences.h>
 #include "network.h"
+#include "UDPIOHandler.h"
 #include "esp_log.h"
 static const char* REPEATER_RCV_TAG = "Repeater Receiver";
 // using namespace std;
@@ -14,6 +15,18 @@ static const char* REPEATER_RCV_TAG = "Repeater Receiver";
 void OnDataRecv(const uint8_t *mac, const uint8_t *incomingData, int len) {
 static long LastNumber = 0;
 static long MessageCounter = 0;
+
+  if (len == sizeof(EspNowRemoteCommand)) {
+    EspNowRemoteCommand command;
+    memcpy(&command, incomingData, sizeof(command));
+    if (command.magic == ESPNOW_REMOTE_COMMAND_MAGIC) {
+      RepeaterReceiver &LocalRepeaterReceiver = RepeaterReceiver::getInstance();
+      if (static_cast<int32_t>(command.pisteId) == LocalRepeaterReceiver.MasterPiste()) {
+        UDPIOHandler::getInstance().InputChanged(command.eventType);
+      }
+      return;
+    }
+  }
 
 struct_message m_message;
   memcpy(&m_message, incomingData, sizeof(m_message));
