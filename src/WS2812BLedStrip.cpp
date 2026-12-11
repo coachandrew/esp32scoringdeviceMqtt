@@ -207,8 +207,11 @@ void WS2812B_LedStrip::setRed(bool Value, bool bReverse) {
 
       m_pixels->setPixelColor(i, FillColor); // Moderately bright green color.
     }
+    m_pixels->fill(FillColor, MIRROR_LEFT_START, MIRROR_PANEL_SIZE);
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 0, 64);
+    m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_LEFT_START,
+                   MIRROR_PANEL_SIZE);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
@@ -233,9 +236,12 @@ void WS2812B_LedStrip::setGreen(bool Value, bool bReverse) {
     FillColor = m_Red;
   if (Value) {
     m_pixels->fill(FillColor, 64, 64);
+    m_pixels->fill(FillColor, MIRROR_RIGHT_START, MIRROR_PANEL_SIZE);
 
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 64, 64);
+    m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_RIGHT_START,
+                   MIRROR_PANEL_SIZE);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
@@ -271,9 +277,14 @@ void WS2812B_LedStrip::setWhiteLeft(bool Value, bool inverse) {
         m_pixels->setPixelColor(
             i, theNotFillColor); // Moderately bright green color.
     }
+    // Mirror panel: solid fill (no cross pattern — layout-independent)
+    m_pixels->fill(inverse ? theNotFillColor : theFillColor,
+                   MIRROR_LEFT_START, MIRROR_PANEL_SIZE);
 
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 0, 64);
+    m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_LEFT_START,
+                   MIRROR_PANEL_SIZE);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
@@ -295,9 +306,14 @@ void WS2812B_LedStrip::setWhiteRight(bool Value, bool inverse) {
         m_pixels->setPixelColor(
             i, theNotFillColor); // Moderately bright green color.
     }
+    // Mirror panel: solid fill (no cross pattern — layout-independent)
+    m_pixels->fill(inverse ? theNotFillColor : theFillColor,
+                   MIRROR_RIGHT_START, MIRROR_PANEL_SIZE);
 
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 64, 64);
+    m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_RIGHT_START,
+                   MIRROR_PANEL_SIZE);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }

@@ -18,8 +18,14 @@ public:
     static uint32_t Color(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness = 255);
 
 private:
-    void encodePixels();
     void setRMTConfig();
+    // RMT translator callback: converts GRB bytes to RMT items on the fly in
+    // the driver's small internal buffer. Replaces the former pre-encoded
+    // items vector (numPixels * 24 * 4 bytes of heap -- ~61KB at 640 pixels,
+    // which starved mbedTLS of the ~45KB it needs per TLS handshake).
+    static void sampleToRmt(const void *src, rmt_item32_t *dest,
+                            size_t src_size, size_t wanted_num,
+                            size_t *translated_size, size_t *item_num);
 
     static constexpr int BITS_PER_PIXEL = 24;
 
@@ -28,7 +34,7 @@ private:
     rmt_channel_t channel;
 
     std::vector<uint32_t> pixels;      // Pixels in GRB order packed
-    std::vector<rmt_item32_t> items;   // RMT waveform data
+    std::vector<uint8_t> grb;          // 3 bytes per pixel, fed to translator
 
     // Timing parameters (clock ticks at clk_div=2, 40MHz tick = 25ns)
     static constexpr int T0H = 14; // 350ns

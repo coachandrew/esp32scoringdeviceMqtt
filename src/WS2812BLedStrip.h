@@ -34,7 +34,12 @@
 #define EVENT_WS2812_CONFIRMATION_WAIT 0x00FF0000
 #define EVENT_WS2812_CONFIRMATION_END 0x00FF0001
 // How many NeoPixels are attached to the Arduino?
-#define NUMPIXELS 128
+// 2x 8x8 main panels (0-127) + 2x 16x16 mirror hit-light panels (128-639).
+// The mirror panels only show red/green/white hit lights as solid fills.
+#define NUMPIXELS 640
+#define MIRROR_LEFT_START 128
+#define MIRROR_RIGHT_START 384
+#define MIRROR_PANEL_SIZE 256
 
 // When setting up the NeoPixel library, we tell it how many pixels,
 // and which pin to use to send signals. Note that for older NeoPixel

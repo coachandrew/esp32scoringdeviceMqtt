@@ -6,7 +6,7 @@ static const char *TAG = "NeoPixelRMT";
 NeoPixelRMT::NeoPixelRMT(uint16_t numPixels, gpio_num_t pin) :
     numPixels(numPixels), pin(pin), channel(RMT_CHANNEL_0),
     pixels(numPixels, 0),
-    items(numPixels * BITS_PER_PIXEL + 1) // +1 for reset pulse
+    grb(numPixels * 3, 0)
 {}
 
 NeoPixelRMT::~NeoPixelRMT() {
@@ -15,7 +15,7 @@ NeoPixelRMT::~NeoPixelRMT() {
 
 void NeoPixelRMT::begin() {
     setRMTConfig();
-    rmt_driver_install(channel, 0, 0);
+    ESP_ERROR_CHECK(rmt_translator_init(channel, sampleToRmt));
 }
 
 void NeoPixelRMT::setRMTConfig() {
@@ -23,7 +23,7 @@ void NeoPixelRMT::setRMTConfig() {
     config.rmt_mode = RMT_MODE_TX;
     config.channel = channel;
     config.gpio_num = pin;
-    config.mem_block_num = 4;
+    config.mem_block_num = 8; // all RMT blocks (only ch0 used): max tolerance to ISR refill latency on long frames
     config.clk_div = 2;  // 80MHz / 2 = 40MHz (25ns per tick)
     config.tx_config.loop_en = false;
     config.tx_config.carrier_en = false;
@@ -79,37 +79,48 @@ uint32_t NeoPixelRMT::Color(uint8_t r, uint8_t g, uint8_t b, uint8_t brightness)
     return (r_scaled << 16) | (g_scaled << 8) | b_scaled;
 }
 
-void NeoPixelRMT::encodePixels() {
-    int idx = 0;
-    for (uint16_t i = 0; i < numPixels; i++) {
-        uint32_t color = pixels[i];
-        for (int bit = 23; bit >= 0; bit--) {
-            bool bitIsSet = color & (1 << bit);
-            if (bitIsSet) {
-                items[idx].duration0 = T1H;
-                items[idx].level0 = 1;
-                items[idx].duration1 = T1L;
-                items[idx].level1 = 0;
-            } else {
-                items[idx].duration0 = T0H;
-                items[idx].level0 = 1;
-                items[idx].duration1 = T0L;
-                items[idx].level1 = 0;
-            }
-            idx++;
-        }
+void IRAM_ATTR NeoPixelRMT::sampleToRmt(const void *src, rmt_item32_t *dest,
+                                        size_t src_size, size_t wanted_num,
+                                        size_t *translated_size,
+                                        size_t *item_num) {
+    if (src == nullptr || dest == nullptr) {
+        *translated_size = 0;
+        *item_num = 0;
+        return;
     }
-    // Reset pulse: low for >50us to latch data
-    items[idx].duration0 = RESET_US * 40; // 40 ticks per us (25ns ticks)
-    items[idx].level0 = 0;
-    items[idx].duration1 = 0;
-    items[idx].level1 = 0;
+    // Bit waveforms built from constexpr ticks (compile-time immediates, no
+    // flash-resident data access -- this runs in ISR context).
+    rmt_item32_t bit0;
+    bit0.duration0 = T0H; bit0.level0 = 1; bit0.duration1 = T0L; bit0.level1 = 0;
+    rmt_item32_t bit1;
+    bit1.duration0 = T1H; bit1.level0 = 1; bit1.duration1 = T1L; bit1.level1 = 0;
+
+    size_t size = 0;
+    size_t num = 0;
+    const uint8_t *psrc = static_cast<const uint8_t *>(src);
+    rmt_item32_t *pdest = dest;
+    while (size < src_size && num + 8 <= wanted_num) {
+        for (int bit = 7; bit >= 0; bit--) {
+            *pdest++ = (*psrc & (1 << bit)) ? bit1 : bit0;
+        }
+        num += 8;
+        size++;
+        psrc++;
+    }
+    *translated_size = size;
+    *item_num = num;
 }
 
 void NeoPixelRMT::show() {
-    encodePixels();
+    // Repack packed-GRB words into the byte stream the translator consumes.
+    for (uint16_t i = 0; i < numPixels; i++) {
+        uint32_t color = pixels[i];
+        grb[i * 3 + 0] = (color >> 16) & 0xFF; // G
+        grb[i * 3 + 1] = (color >> 8) & 0xFF;  // R
+        grb[i * 3 + 2] = color & 0xFF;         // B
+    }
     gpio_set_level(pin, 0);
     ets_delay_us(80); // 80us reset pulse
-    ESP_ERROR_CHECK(rmt_write_items(channel, items.data(), items.size(), true));
+    ESP_ERROR_CHECK(rmt_write_sample(channel, grb.data(), grb.size(), true));
     ESP_ERROR_CHECK(rmt_wait_tx_done(channel, pdMS_TO_TICKS(100)));
 }
