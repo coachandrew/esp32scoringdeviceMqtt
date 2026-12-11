@@ -3,12 +3,18 @@
 #include "TaskDiagnostics.h"
 #include "driver/gpio.h"
 #include <stdint.h>
+#ifndef HITLIGHT_ONLY
 // 8x8 bitmap for a question mark
 static const uint8_t questionMark8x8[8] = {0b00111100, 0b01000010, 0b00000010,
                                            0b00001100, 0b00010000, 0b00010000,
                                            0b00000000, 0b00010000};
+#endif
 
 void WS2812B_LedStrip::AnimateConfirmationWait() {
+#ifdef HITLIGHT_ONLY
+  m_AnimatingConfirmation = false;
+  return;
+#else
   m_AnimatingConfirmation = true;
   for (int repeat = 0; repeat < 15 && m_AnimatingConfirmation; ++repeat) {
     // Left panel: question mark in red
@@ -45,6 +51,7 @@ void WS2812B_LedStrip::AnimateConfirmationWait() {
   m_pixels->clear();
   m_pixels->show();
   m_AnimatingConfirmation = false;
+#endif
 }
 #include "esp_task_wdt.h"
 #include <Preferences.h>
@@ -89,6 +96,7 @@ void WS2812B_LedStrip::LedStripAnimator(void *parameter) {
   }
 }
 
+#ifndef HITLIGHT_ONLY
 // 3x5 pixel font for digits 0-9 (each row is 3 bits, MSB = leftmost column)
 static const uint8_t digitFont3x5[10][5] = {
     {0b111, 0b101, 0b101, 0b101, 0b111}, // 0
@@ -107,6 +115,7 @@ char Cross[] = {1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1,
                 0, 1, 1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0,
                 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0,
                 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1};
+#endif
 
 WS2812B_LedStrip::WS2812B_LedStrip() {
   // ctor
@@ -183,6 +192,9 @@ WS2812B_LedStrip::~WS2812B_LedStrip() {
 }
 
 void WS2812B_LedStrip::ShowPowerFailure() {
+#ifdef HITLIGHT_ONLY
+  return;
+#else
   ClearAll();
   m_pixels->setPixelColor(27, m_Red);
   m_pixels->setPixelColor(28, m_Red);
@@ -193,6 +205,7 @@ void WS2812B_LedStrip::ShowPowerFailure() {
   m_pixels->setPixelColor(27 + 8 + 64, m_Red);
   m_pixels->setPixelColor(28 + 8 + 64, m_Red);
   m_pixels->show();
+#endif
 }
 
 void WS2812B_LedStrip::setRed(bool Value, bool bReverse) {
@@ -200,6 +213,10 @@ void WS2812B_LedStrip::setRed(bool Value, bool bReverse) {
   if (bReverse)
     FillColor = m_Green;
 
+#ifdef HITLIGHT_ONLY
+  m_pixels->fill(Value ? FillColor : m_pixels->Color(0, 0, 0), HIT_LEFT_START,
+                 HIT_PANEL_SIZE);
+#else
   if (Value) {
     // m_pixels->fill(m_pixels->Color(0, 120, 0),0,NUMPIXELS/3);
     // m_pixels->fill(m_Red,0,NUMPIXELS/2);
@@ -213,10 +230,18 @@ void WS2812B_LedStrip::setRed(bool Value, bool bReverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_LEFT_START,
                    MIRROR_PANEL_SIZE);
   }
+#endif
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
+#ifndef HITLIGHT_ONLY
 constexpr int priostartpostion = 0;
+#endif
 void WS2812B_LedStrip::setRedPrio(bool Value, bool bReverse) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  (void)bReverse;
+  return;
+#else
   uint32_t FillColor = m_Red;
   if (bReverse) {
     FillColor = m_Green;
@@ -228,12 +253,17 @@ void WS2812B_LedStrip::setRedPrio(bool Value, bool bReverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), priostartpostion, 8);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
+#endif
 }
 
 void WS2812B_LedStrip::setGreen(bool Value, bool bReverse) {
   uint32_t FillColor = m_Green;
   if (bReverse)
     FillColor = m_Red;
+#ifdef HITLIGHT_ONLY
+  m_pixels->fill(Value ? FillColor : m_pixels->Color(0, 0, 0), HIT_RIGHT_START,
+                 HIT_PANEL_SIZE);
+#else
   if (Value) {
     m_pixels->fill(FillColor, 64, 64);
     m_pixels->fill(FillColor, MIRROR_RIGHT_START, MIRROR_PANEL_SIZE);
@@ -243,10 +273,16 @@ void WS2812B_LedStrip::setGreen(bool Value, bool bReverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_RIGHT_START,
                    MIRROR_PANEL_SIZE);
   }
+#endif
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
 
 void WS2812B_LedStrip::setGreenPrio(bool Value, bool bReverse) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  (void)bReverse;
+  return;
+#else
   uint32_t FillColor = m_Green;
   if (bReverse) {
     FillColor = m_Red;
@@ -257,9 +293,17 @@ void WS2812B_LedStrip::setGreenPrio(bool Value, bool bReverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), priostartpostion + 64, 8);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
+#endif
 }
 
 void WS2812B_LedStrip::setWhiteLeft(bool Value, bool inverse) {
+#ifdef HITLIGHT_ONLY
+  if (Value) {
+    m_pixels->fill(inverse ? m_Blue : m_White, HIT_LEFT_START, HIT_PANEL_SIZE);
+  } else {
+    m_pixels->fill(m_pixels->Color(0, 0, 0), HIT_LEFT_START, HIT_PANEL_SIZE);
+  }
+#else
   uint32_t theFillColor = m_White;
   uint32_t theNotFillColor = m_Off;
 
@@ -286,10 +330,18 @@ void WS2812B_LedStrip::setWhiteLeft(bool Value, bool inverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_LEFT_START,
                    MIRROR_PANEL_SIZE);
   }
+#endif
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
 
 void WS2812B_LedStrip::setWhiteRight(bool Value, bool inverse) {
+#ifdef HITLIGHT_ONLY
+  if (Value) {
+    m_pixels->fill(inverse ? m_Blue : m_White, HIT_RIGHT_START, HIT_PANEL_SIZE);
+  } else {
+    m_pixels->fill(m_pixels->Color(0, 0, 0), HIT_RIGHT_START, HIT_PANEL_SIZE);
+  }
+#else
   uint32_t theFillColor = m_White;
   uint32_t theNotFillColor = m_Off;
 
@@ -315,25 +367,36 @@ void WS2812B_LedStrip::setWhiteRight(bool Value, bool inverse) {
     m_pixels->fill(m_pixels->Color(0, 0, 0), MIRROR_RIGHT_START,
                    MIRROR_PANEL_SIZE);
   }
+#endif
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
 }
 
 void WS2812B_LedStrip::setOrangeLeft(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   if (Value) {
     m_pixels->fill(m_Orange, 40, 8);
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 40, 8);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
+#endif
 }
 
 void WS2812B_LedStrip::setOrangeRight(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   if (Value) {
     m_pixels->fill(m_Orange, 104, 8);
   } else {
     m_pixels->fill(m_pixels->Color(0, 0, 0), 104, 8);
   }
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
+#endif
 }
 
 void WS2812B_LedStrip::setParry(bool Value) {
@@ -347,6 +410,10 @@ void WS2812B_LedStrip::setParry(bool Value) {
   }
 }
 void WS2812B_LedStrip::setYellowCardRight(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Yellow;
@@ -354,9 +421,14 @@ void WS2812B_LedStrip::setYellowCardRight(bool Value) {
   // m_pixels->fill(theFillColor, 70 + 5 * 8, 2);
   m_pixels->fill(theFillColor, 70 + 6 * 8, 2);
   m_pixels->fill(theFillColor, 70 + 7 * 8, 2);
+#endif
 }
 
 void WS2812B_LedStrip::setYellowCardLeft(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Yellow;
@@ -366,9 +438,14 @@ void WS2812B_LedStrip::setYellowCardLeft(bool Value) {
   m_pixels->fill(theFillColor, 0 + 7 * 8, 2);
 
   // m_pixels->show();   // Send the updated pixel colors to the hardware.
+#endif
 }
 
 void WS2812B_LedStrip::setRedCardRight(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Red;
@@ -376,9 +453,14 @@ void WS2812B_LedStrip::setRedCardRight(bool Value) {
   // m_pixels->fill(theFillColor, 68 + 5 * 8, 2);
   m_pixels->fill(theFillColor, 68 + 6 * 8, 2);
   m_pixels->fill(theFillColor, 68 + 7 * 8, 2);
+#endif
 }
 
 void WS2812B_LedStrip::setRedCardLeft(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Red;
@@ -386,6 +468,7 @@ void WS2812B_LedStrip::setRedCardLeft(bool Value) {
   // m_pixels->fill(theFillColor, 2 + 5 * 8, 2);
   m_pixels->fill(theFillColor, 2 + 6 * 8, 2);
   m_pixels->fill(theFillColor, 2 + 7 * 8, 2);
+#endif
 }
 
 void WS2812B_LedStrip::update(FencingStateMachine *subject,
@@ -445,18 +528,23 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
   case EVENT_SCORE_LEFT:
     if (event_data != m_LeftScore) {
       SetLeftScore(event_data);
+#ifndef HITLIGHT_ONLY
       startAnimation(EVENT_WS2812_FLASH_SCORE | 0x0001);
+#endif
     }
     break;
 
   case EVENT_SCORE_RIGHT:
     if (event_data != m_RightScore) {
       SetRightScore(event_data);
+#ifndef HITLIGHT_ONLY
       startAnimation(EVENT_WS2812_FLASH_SCORE | 0x0002);
+#endif
     }
     break;
 
   case EVENT_PRIO:
+#ifndef HITLIGHT_ONLY
     // StartPrioAnimation(event_data);
     switch (event_data) {
     case 0:
@@ -476,7 +564,7 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
 
       break;
     }
-
+#endif
     break;
 
   case EVENT_YELLOW_CARD_LEFT:
@@ -486,8 +574,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_YellowCardLeft = false;
     }
+#ifndef HITLIGHT_ONLY
     setYellowCardLeft(m_YellowCardLeft);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_YELLOW_CARD_RIGHT:
@@ -496,8 +586,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_YellowCardRight = false;
     }
+#ifndef HITLIGHT_ONLY
     setYellowCardRight(m_YellowCardRight);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_RED_CARD_LEFT:
@@ -507,8 +599,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_RedCardLeft = false;
     }
+#ifndef HITLIGHT_ONLY
     setRedCardLeft(m_RedCardLeft);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_RED_CARD_RIGHT:
@@ -518,8 +612,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_RedCardRight = false;
     }
+#ifndef HITLIGHT_ONLY
     setRedCardRight(m_RedCardRight);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_BLACK_CARD_RIGHT:
@@ -529,8 +625,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_BlackCardRight = false;
     }
+#ifndef HITLIGHT_ONLY
     setWhiteRight(true, true);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_BLACK_CARD_LEFT:
@@ -540,8 +638,10 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     } else {
       m_BlackCardLeft = false;
     }
+#ifndef HITLIGHT_ONLY
     setWhiteLeft(true, true);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_TOGGLE_BUZZER:
@@ -559,9 +659,11 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
     // m_minutes = TimeInfo.theBytes[2];
     // m_hundredths = TimeInfo.theBytes[0];
     m_UW2Ftens = (TimeInfo.theBytes[2] * 60 + TimeInfo.theBytes[1]) / 10;
+#ifndef HITLIGHT_ONLY
     setUWFTimeLeft(m_UW2Ftens);
     setUWFTimeRight(m_UW2Ftens);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_TIMER:
@@ -618,7 +720,9 @@ void WS2812B_LedStrip::updateHelper(uint32_t eventtype) {
       break;
     }
 
+#ifndef HITLIGHT_ONLY
     SetLedStatus(0xff);
+#endif
     break;
   }
 }
@@ -661,9 +765,12 @@ void WS2812B_LedStrip::SetLedStatus(uint32_t val) {
   bool ClearLeftPanel =
       (m_LedStatus & MASK_GREEN) || (m_LedStatus & MASK_WHITE_R);
   setRed(ColoredOn, ReverseColor);
+#ifndef HITLIGHT_ONLY
   if (m_BlackCardLeft) {
     setWhiteLeft(true, true);
-  } else {
+  } else
+#endif
+  {
     if (!ColoredOn) {
       setWhiteLeft(m_LedStatus & MASK_WHITE_L);
       if (!(m_LedStatus & MASK_WHITE_L)) // This is needed because I'm re-using
@@ -689,9 +796,12 @@ void WS2812B_LedStrip::SetLedStatus(uint32_t val) {
 
   ColoredOn = m_LedStatus & MASK_GREEN;
   setGreen(ColoredOn, m_ReverseColors);
+#ifndef HITLIGHT_ONLY
   if (m_BlackCardRight) {
     setWhiteRight(true, true);
-  } else {
+  } else
+#endif
+  {
     if (!ColoredOn) {
       setWhiteRight(m_LedStatus & MASK_WHITE_R);
       if (!(m_LedStatus & MASK_WHITE_R)) {
@@ -743,22 +853,28 @@ void WS2812B_LedStrip::AnimateWarning() {
     if (m_warningcounter & 1) {
       m_NextTimeToToggleBuzzer = WARNING_TIME_Off;
       setBuzz(false);
+#ifndef HITLIGHT_ONLY
       setWhiteLeft(false);
       setWhiteRight(false);
       myShow();
+#endif
     } else {
       m_NextTimeToToggleBuzzer = WARNING_TIME_ON;
       setBuzz(true);
+#ifndef HITLIGHT_ONLY
       setWhiteLeft(true);
       setWhiteRight(true);
       myShow();
+#endif
     }
     m_warningcounter--;
     if (!m_warningcounter) {
       setBuzz(false);
+#ifndef HITLIGHT_ONLY
       setWhiteLeft(false);
       setWhiteRight(false);
       myShow();
+#endif
       m_WarningOngoing = false;
     }
 
@@ -777,9 +893,11 @@ void WS2812B_LedStrip::AnimateEngardePretsAllez() {
     vTaskDelay((EGPATiming[m_EngardePretsAllezCounter]) / portTICK_PERIOD_MS);
     if (m_EGAOBuzzing) {
       setBuzz(false);
+#ifndef HITLIGHT_ONLY
       setWhiteLeft(false);
       setWhiteRight(false);
       myShow();
+#endif
       m_EGAOBuzzing = false;
       if (m_EngardePretsAllezCounter < 12) {
         m_EngardePretsAllezCounter++;
@@ -789,9 +907,11 @@ void WS2812B_LedStrip::AnimateEngardePretsAllez() {
     } else {
       if (m_EngardePretsAllezCounter < 11) {
         setBuzz(true);
+#ifndef HITLIGHT_ONLY
         setWhiteLeft(true);
         setWhiteRight(true);
         myShow();
+#endif
         m_EGAOBuzzing = true;
         m_EngardePretsAllezCounter++;
       } else {
@@ -818,6 +938,11 @@ void WS2812B_LedStrip::setBuzz(bool Value) {
 }
 
 void WS2812B_LedStrip::setUWFTime(uint8_t tens, uint8_t bottom) {
+#ifdef HITLIGHT_ONLY
+  (void)tens;
+  (void)bottom;
+  return;
+#else
   if (tens > 8)
     tens = 8;
   if (tens == 0) {
@@ -835,6 +960,7 @@ void WS2812B_LedStrip::setUWFTime(uint8_t tens, uint8_t bottom) {
       m_pixels->setPixelColor(bottom - i * 8, m_Red);
     }
   }
+#endif
 }
 
 void WS2812B_LedStrip::setUWFTimeLeft(uint8_t tens) { setUWFTime(tens, 63); }
@@ -849,6 +975,14 @@ void WS2812B_LedStrip::setUWFTimeRight(uint8_t tens) { setUWFTime(tens, 120); }
 void WS2812B_LedStrip::drawDigit3x5(uint8_t panelOffset, uint8_t digit,
                                     uint8_t startRow, uint8_t startCol,
                                     uint32_t color) {
+#ifdef HITLIGHT_ONLY
+  (void)panelOffset;
+  (void)digit;
+  (void)startRow;
+  (void)startCol;
+  (void)color;
+  return;
+#else
   if (digit > 9)
     digit = 9;
   for (uint8_t r = 0; r < 5; r++) {
@@ -859,6 +993,7 @@ void WS2812B_LedStrip::drawDigit3x5(uint8_t panelOffset, uint8_t digit,
       m_pixels->setPixelColor(panelOffset + row * 8 + col, lit ? color : m_Off);
     }
   }
+#endif
 }
 
 // Display a number (0-45) as two 3x5 digits on one 8x8 panel.
@@ -868,6 +1003,13 @@ void WS2812B_LedStrip::drawDigit3x5(uint8_t panelOffset, uint8_t digit,
 // Rows 0-4 used; rows 5-7 are never touched.
 void WS2812B_LedStrip::showNumber(uint8_t panelOffset, uint8_t number,
                                   uint32_t color, uint8_t startCol) {
+#ifdef HITLIGHT_ONLY
+  (void)panelOffset;
+  (void)number;
+  (void)color;
+  (void)startCol;
+  return;
+#else
   if (number > 45)
     number = 45;
   uint8_t tens = number / 10;
@@ -888,6 +1030,7 @@ void WS2812B_LedStrip::showNumber(uint8_t panelOffset, uint8_t number,
   }
   // Note: no show() here - caller (SetLedStatus) calls show() after
   // drawing orange/prio on top, so those always have visual priority.
+#endif
 }
 
 void WS2812B_LedStrip::showNumberLeft(uint8_t number) {
@@ -899,24 +1042,38 @@ void WS2812B_LedStrip::showNumberRight(uint8_t number) {
 }
 
 void WS2812B_LedStrip::setYellowPCardRight(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Yellow;
   }
   m_pixels->setPixelColor(121, theFillColor);
   m_pixels->setPixelColor(121 - 8, theFillColor);
+#endif
 }
 
 void WS2812B_LedStrip::setYellowPCardLeft(bool Value) {
+#ifdef HITLIGHT_ONLY
+  (void)Value;
+  return;
+#else
   uint32_t theFillColor = m_Off;
   if (Value) {
     theFillColor = m_Yellow;
   }
   m_pixels->setPixelColor(62, theFillColor);
   m_pixels->setPixelColor(62 - 8, theFillColor);
+#endif
 }
 
 void WS2812B_LedStrip::setRedPCardRight(uint8_t nr) {
+#ifdef HITLIGHT_ONLY
+  (void)nr;
+  return;
+#else
   uint32_t theFillColor1 = m_Off;
   uint32_t theFillColor2 = m_Off;
 
@@ -936,9 +1093,14 @@ void WS2812B_LedStrip::setRedPCardRight(uint8_t nr) {
   // Red1
   m_pixels->setPixelColor(122, theFillColor1);
   m_pixels->setPixelColor(122 - 8, theFillColor1);
+#endif
 }
 
 void WS2812B_LedStrip::setRedPCardLeft(uint8_t nr) {
+#ifdef HITLIGHT_ONLY
+  (void)nr;
+  return;
+#else
   uint32_t theFillColor1 = m_Off;
   uint32_t theFillColor2 = m_Off;
 
@@ -955,87 +1117,24 @@ void WS2812B_LedStrip::setRedPCardLeft(uint8_t nr) {
   m_pixels->setPixelColor(61 - 8, theFillColor1);
   m_pixels->setPixelColor(61 - 1, theFillColor2);
   m_pixels->setPixelColor(61 - 1 - 8, theFillColor2);
+#endif
 }
-#define WELCOME_ANIMATION_SPEED 70
-const TickType_t xDelay = 5 * WELCOME_ANIMATION_SPEED / portTICK_PERIOD_MS;
 
 void WS2812B_LedStrip::ShowWelcomeLights() {
-  for (int i = 0; i < 50; i++) {
-    ClearAll();
-    vTaskDelay(10 / portTICK_PERIOD_MS);
-  }
-
-  setWhiteLeft(true);
+  // Brief R -> G -> W full-chain boot self-test (~0.9s); welcome text belongs
+  // on the S3 matrix display rather than the hit lights.
+  m_pixels->fill(m_Red, 0, NUMPIXELS);
   myShow();
-  esp_task_wdt_reset();
-  vTaskDelay(xDelay);
-  setWhiteLeft(false);
+  vTaskDelay(pdMS_TO_TICKS(300));
+  m_pixels->fill(m_Green, 0, NUMPIXELS);
   myShow();
-  setRed(true);
+  vTaskDelay(pdMS_TO_TICKS(300));
+  m_pixels->fill(m_White, 0, NUMPIXELS);
   myShow();
-  esp_task_wdt_reset();
-  vTaskDelay(xDelay);
-  setRed(false);
-  myShow();
-  setWhiteRight(true);
-  myShow();
-  esp_task_wdt_reset();
-  vTaskDelay(xDelay);
-  setWhiteRight(false);
-  myShow();
-  setGreen(true);
-  myShow();
-  esp_task_wdt_reset();
-  vTaskDelay(xDelay);
+  vTaskDelay(pdMS_TO_TICKS(300));
   ClearAll();
-  setUWFTimeLeft(1);
-  setUWFTimeRight(1);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(2);
-  setUWFTimeRight(2);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(3);
-  setUWFTimeRight(3);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(4);
-  setUWFTimeRight(4);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(5);
-  setUWFTimeRight(5);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(6);
-  setUWFTimeRight(6);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(7);
-  setUWFTimeRight(7);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(8);
-  setUWFTimeRight(8);
-  myShow();
-  vTaskDelay(xDelay);
-  setUWFTimeLeft(0);
-  setUWFTimeRight(0);
-  myShow();
-  vTaskDelay(xDelay);
-  ClearAll();
-  /* for (int i = 0; i < 46; i++) {
-     showNumberLeft(i);
-     showNumberRight(i);
-     vTaskDelay(xDelay);
-     ClearAll();
-   }*/
-  for (int i = 0; i < 10; i++) {
-    ClearAll();
-    vTaskDelay(50 / portTICK_PERIOD_MS);
-  }
-  StateChanged(1);
+  StateChanged(END_OF_WELCOME_ANIMATION);
+  SetLedStatus(0xff);
 }
 
 void WS2812B_LedStrip::DoAnimation(uint32_t type) {
@@ -1044,19 +1143,27 @@ void WS2812B_LedStrip::DoAnimation(uint32_t type) {
   switch (type & 0xffff0000) {
 
   case EVENT_WS2812_CONFIRMATION_WAIT:
+#ifdef HITLIGHT_ONLY
+    m_AnimatingConfirmation = false;
+#else
     m_AnimatingConfirmation = true;
     AnimateConfirmationWait();
     m_AnimatingConfirmation = false;
     m_pixels->clear();
     m_pixels->show();
     SetLedStatus(0xff);
+#endif
     break;
   case EVENT_WS2812_WELCOME:
     ShowWelcomeLights();
     break;
 
   case EVENT_WS2812_PRIO_NONE:
-
+#ifdef HITLIGHT_ONLY
+    m_PrioLeft = false;
+    m_PrioRight = false;
+    StateChanged(END_OF_PRIO_ANIMATION);
+#else
     setGreenPrio(false, m_ReverseColors);
     setRedPrio(false, m_ReverseColors);
     m_pixels->show(); // clear directly, no animation needed
@@ -1064,21 +1171,30 @@ void WS2812B_LedStrip::DoAnimation(uint32_t type) {
     m_PrioRight = false;
     StateChanged(END_OF_PRIO_ANIMATION);
     SetLedStatus(0xff);
-
+#endif
     break;
 
   case EVENT_WS2812_PRIO_RIGHT:
-
+#ifdef HITLIGHT_ONLY
+    m_PrioLeft = false;
+    m_PrioRight = false;
+    StateChanged(END_OF_PRIO_ANIMATION);
+#else
     m_PrioLeft = false;
     m_PrioRight = true;
     m_targetprio = 1;
     m_counter = 17 + 1;
     NewAnimatePrio();
     StateChanged(END_OF_PRIO_ANIMATION);
+#endif
     break;
 
   case EVENT_WS2812_PRIO_LEFT:
-
+#ifdef HITLIGHT_ONLY
+    m_PrioLeft = false;
+    m_PrioRight = false;
+    StateChanged(END_OF_PRIO_ANIMATION);
+#else
     m_PrioLeft = true;
     m_PrioRight = false;
     m_targetprio = 2;
@@ -1086,42 +1202,57 @@ void WS2812B_LedStrip::DoAnimation(uint32_t type) {
 
     NewAnimatePrio();
     StateChanged(END_OF_PRIO_ANIMATION);
+#endif
     break;
 
   case EVENT_WS2812_WARNING:
     StartWarning(type & 0x0000ffff);
     AnimateWarning();
+#ifndef HITLIGHT_ONLY
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_WS2812_ENGARDE_PRETS_ALLEZ:
     StartEngardePretsAllezSequence();
     AnimateEngardePretsAllez();
+#ifndef HITLIGHT_ONLY
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_WS2812_AUTOREF_MODE:
+#ifndef HITLIGHT_ONLY
     AnimateAutoRefMode();
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_WS2812_UNDO_HIT:
+#ifndef HITLIGHT_ONLY
     AnimateUndoHit((type & 0xffff) == 0x0001);
     SetLedStatus(0xff);
+#endif
     break;
 
   case EVENT_WS2812_FLASH_SCORE:
+#ifndef HITLIGHT_ONLY
     if ((type & 0xffff) == 0x0003)
       AnimateFlashBothScores();
     else
       AnimateFlashScore((type & 0xffff) == 0x0001);
     SetLedStatus(0xff);
+#endif
     break;
   }
   m_animationRunning = false;
 }
 
 void WS2812B_LedStrip::AnimateUndoHit(bool leftSide) {
+#ifdef HITLIGHT_ONLY
+  (void)leftSide;
+  return;
+#else
   uint32_t panelOffset = leftSide ? 0 : 64;
   uint32_t color = leftSide ? m_Red : m_Green;
 
@@ -1136,9 +1267,14 @@ void WS2812B_LedStrip::AnimateUndoHit(bool leftSide) {
   m_pixels->show();
   vTaskDelay(1200 / portTICK_PERIOD_MS);
   // DoAnimation() calls SetLedStatus(0xff) for final clean render
+#endif
 }
 
 void WS2812B_LedStrip::AnimateFlashScore(bool leftSide) {
+#ifdef HITLIGHT_ONLY
+  (void)leftSide;
+  return;
+#else
   uint32_t panelOffset = leftSide ? 0 : 64;
   uint32_t color = leftSide ? m_Red : m_Green;
   uint8_t score = leftSide ? m_LeftScore : m_RightScore;
@@ -1177,9 +1313,13 @@ void WS2812B_LedStrip::AnimateFlashScore(bool leftSide) {
   m_pixels->show();
   vTaskDelay(250 / portTICK_PERIOD_MS);
   // DoAnimation() calls SetLedStatus(0xff) for final clean render
+#endif
 }
 
 void WS2812B_LedStrip::AnimateFlashBothScores() {
+#ifdef HITLIGHT_ONLY
+  return;
+#else
   const int cycles = 8;
   const int onTime = 180;
   const int offTime = 60;
@@ -1201,9 +1341,13 @@ void WS2812B_LedStrip::AnimateFlashBothScores() {
   showNumber(64, m_RightScore, m_Green, 1);
   m_pixels->show();
   vTaskDelay(250 / portTICK_PERIOD_MS);
+#endif
 }
 
 void WS2812B_LedStrip::AnimateAutoRefMode() {
+#ifdef HITLIGHT_ONLY
+  return;
+#else
   // Expand 2x2->4x4->6x6->8x8 then contract back, 500ms per step.
   // Left panel (offset 0) in red, right panel (offset 64) in green.
   static const uint8_t halves[] = {1, 2, 3, 4, 3, 2, 1};
@@ -1231,9 +1375,13 @@ void WS2812B_LedStrip::AnimateAutoRefMode() {
   m_pixels->clear();
   m_pixels->show();
   vTaskDelay(500 / portTICK_PERIOD_MS);
+#endif
 }
 
 void WS2812B_LedStrip::NewAnimatePrio() {
+#ifdef HITLIGHT_ONLY
+  return;
+#else
   long sleeptime;
   ClearAll();
   m_NextTimeToTogglePrioLights = millis() + 100 + m_counter * 15;
@@ -1263,4 +1411,5 @@ void WS2812B_LedStrip::NewAnimatePrio() {
   m_PrioLeft = false;
   m_PrioRight = false;
   SetLedStatus(0xff);
+#endif
 }

@@ -34,12 +34,20 @@
 #define EVENT_WS2812_CONFIRMATION_WAIT 0x00FF0000
 #define EVENT_WS2812_CONFIRMATION_END 0x00FF0001
 // How many NeoPixels are attached to the Arduino?
+#ifdef HITLIGHT_ONLY
+// 2x 16x16 hit-light panels only (0-255 left, 256-511 right); 8x8 panels omitted.
+#define NUMPIXELS 512
+#define HIT_LEFT_START 0
+#define HIT_RIGHT_START 256
+#define HIT_PANEL_SIZE 256
+#else
 // 2x 8x8 main panels (0-127) + 2x 16x16 mirror hit-light panels (128-639).
 // The mirror panels only show red/green/white hit lights as solid fills.
 #define NUMPIXELS 640
 #define MIRROR_LEFT_START 128
 #define MIRROR_RIGHT_START 384
 #define MIRROR_PANEL_SIZE 256
+#endif
 
 // When setting up the NeoPixel library, we tell it how many pixels,
 // and which pin to use to send signals. Note that for older NeoPixel
@@ -115,14 +123,18 @@ public:
   uint8_t GetLeftScore() const { return m_LeftScore; }
   void SetLeftScore(uint8_t val) {
     m_LeftScore = val;
+#ifndef HITLIGHT_ONLY
     if (!m_animationRunning)
       SetLedStatus(0xff); // full redraw so orange/prio paint on top of score
+#endif
   }
   uint8_t GetRightScore() const { return m_RightScore; }
   void SetRightScore(uint8_t val) {
     m_RightScore = val;
+#ifndef HITLIGHT_ONLY
     if (!m_animationRunning)
       SetLedStatus(0xff); // full redraw so orange/prio paint on top of score
+#endif
   }
   void SetMirroring(bool value) { m_ReverseColors = value; }
   void ShowWelcomeLights();
