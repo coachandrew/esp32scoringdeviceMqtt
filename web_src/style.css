@@ -168,24 +168,60 @@ html, body {
 .atlas-score-col-left { align-items: flex-start; }
 .atlas-score-col-right { align-items: flex-end; }
 .atlas-center { text-align: center; }
-.atlas-timer { font-size: 64px; font-weight: bold; }
+.atlas-timer {
+  display: block;
+  margin: 0 auto;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-family: inherit;
+  font-size: 64px;
+  font-weight: bold;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.atlas-timer:disabled { opacity: 1; cursor: default; }
+
+.clock-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.78);
+  padding: 16px;
+}
+.clock-modal[hidden] { display: none; }
+.clock-modal-card {
+  width: min(100%, 380px);
+  background: #141414;
+  border: 1px solid #333;
+  border-radius: 16px;
+  padding: 18px 14px;
+}
+.clock-step-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+.clock-step-row .atlas-btn {
+  flex: 1;
+  margin: 0;
+  padding: 12px 6px;
+}
 .atlas-round { font-size: 16px; color: #ccc; }
 
-/* Own row rather than nested under each score, so it isn't squeezed
-   against .atlas-center's width -- space-between here keeps each pair
-   under its own score. Hidden below the min-height breakpoint; the score
-   itself (tap/long-press) always works regardless of screen size. */
 .atlas-pm-row-mini {
   display: flex;
   justify-content: space-between;
   margin-top: 10px;
 }
 .atlas-pm-mini {
-  display: none;
+  display: flex;
   gap: 10px;
-}
-@media (min-height: 700px) {
-  .atlas-pm-mini { display: flex; }
 }
 .atlas-mini-btn {
   background-color: #17375E;
@@ -193,9 +229,9 @@ html, body {
   border: none;
   border-radius: 6px;
   width: 80px;
-  width: clamp(44px, (min(100vw, 480px) - 44px) / 4, 80px);
+  width: clamp(44px, calc((min(100vw, 480px) - 44px) / 4), 80px);
   height: 80px;
-  height: clamp(44px, (min(100vw, 480px) - 44px) / 4, 80px);
+  height: clamp(44px, calc((min(100vw, 480px) - 44px) / 4), 80px);
   font-size: 24px;
   cursor: pointer;
   -webkit-touch-callout: none;
@@ -277,7 +313,7 @@ html, body {
   /* Real vertical separation from the secondary row below (not just a
      visual border) -- the referee should never be able to mistake a reach
      for Start/Stop as a reach for Next Period or Reset. */
-  margin: 44px 0;
+  margin: 44px 0 12px;
   font-size: 28px;
   font-weight: bold;
 }
@@ -289,6 +325,24 @@ html, body {
   opacity: 0.75;
   margin-top: 6px;
 }
+
+@media (max-height: 699px) {
+  .atlas-mini-btn { width: 44px; height: 44px; }
+  .atlas-btn-hero { min-height: 100px; margin-top: 20px; }
+}
+
+.pool-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 6px;
+  color: #ffffff;
+  background-color: #17375E;
+  border-radius: 6px;
+}
+.pool-shortcut svg { width: 22px; height: 22px; }
 
 .atlas-secondary-row {
   display: flex;

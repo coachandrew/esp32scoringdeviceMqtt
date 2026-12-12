@@ -67,6 +67,10 @@
     <symbol id="icon-home" viewBox="0 0 24 24">
       <path d="M12 4 L20 12 L15.5 12 L15.5 20 L8.5 20 L8.5 12 L4 12 Z" fill="#17375E" stroke="#17375E" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
     </symbol>
+    <symbol id="icon-pool" viewBox="0 0 24 24">
+      <rect x="3" y="4" width="18" height="16" rx="1" fill="none" stroke="currentColor" stroke-width="2"/>
+      <path d="M3 9h18M9 9v11M15 9v11M3 14.5h18" fill="none" stroke="currentColor" stroke-width="2"/>
+    </symbol>
     <!-- Standard Material Design "settings" gear glyph (Apache-2.0) --
          filled path, no stroke (unlike the others -- stroking this one
          would blob the teeth together). Shown on the center nav button
@@ -84,7 +88,7 @@
           <button id="btnScoreLeft" class="atlas-score atlas-score-left">--</button>
         </div>
         <div class="atlas-center">
-          <div id="clockText" class="atlas-timer">-:--</div>
+          <button type="button" id="clockText" class="atlas-timer" aria-label="Adjust clock">-:--</button>
           <div class="atlas-round">Round <span id="roundText">--</span></div>
         </div>
         <div class="atlas-score-col atlas-score-col-right">
@@ -92,19 +96,14 @@
         </div>
       </div>
 
-      <!-- Extra convenience only -- hidden by default (see .atlas-pm-mini,
-           shown above a min-height breakpoint), same as Favero_OPP2. The
-           score itself (bindLongPress above) is always the primary +/-
-           control regardless of screen size; these are never the only way
-           to do it. -->
       <div class="atlas-pm-row-mini">
         <div class="atlas-pm-mini">
           <button class="atlas-mini-btn" id="btnPlusLeft">+</button>
           <button class="atlas-mini-btn" id="btnMinusLeft">-</button>
         </div>
         <div class="atlas-pm-mini">
-          <button class="atlas-mini-btn" id="btnPlusRight">+</button>
           <button class="atlas-mini-btn" id="btnMinusRight">-</button>
+          <button class="atlas-mini-btn" id="btnPlusRight">+</button>
         </div>
       </div>
 
@@ -115,6 +114,9 @@
         Start/Stop
         <span id="pisteLabel" class="atlas-btn-hero-sub">--</span>
       </button>
+      <a class="pool-shortcut" href="http://192.168.4.254/pool" aria-label="Pool Management" title="Pool Management">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-pool" xlink:href="#icon-pool"/></svg>
+      </a>
       <button class="atlas-btn atlas-btn-auto" id="btnAutoRefMain">AutoRef</button>
 
       <div class="atlas-secondary-row">
@@ -317,6 +319,28 @@
       <span class="icon-glyph"><svg class="icon" viewBox="0 0 24 24"><use href="#icon-next" xlink:href="#icon-next"/></svg></span>
     </button>
   </nav>
+
+  <div id="clockModal" class="clock-modal" hidden>
+    <div class="clock-modal-card">
+      <div id="clockDraft" class="atlas-timer">3:00</div>
+      <div class="clock-step-row">
+        <button type="button" class="atlas-btn" data-clk-d="-10">-10s</button>
+        <button type="button" class="atlas-btn" data-clk-d="-1">-1s</button>
+        <button type="button" class="atlas-btn" data-clk-d="1">+1s</button>
+        <button type="button" class="atlas-btn" data-clk-d="10">+10s</button>
+      </div>
+      <div class="clock-step-row">
+        <button type="button" class="atlas-btn" data-clk-d="-60">-1m</button>
+        <button type="button" class="atlas-btn" data-clk-d="60">+1m</button>
+        <button type="button" class="atlas-btn" data-clk-p="60">1:00</button>
+        <button type="button" class="atlas-btn" data-clk-p="180">3:00</button>
+      </div>
+      <div class="clock-step-row">
+        <button type="button" id="btnClockCancel" class="atlas-btn atlas-danger">Cancel</button>
+        <button type="button" id="btnClockApply" class="atlas-btn">Apply</button>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 

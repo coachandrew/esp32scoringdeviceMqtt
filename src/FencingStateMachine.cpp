@@ -745,14 +745,24 @@ void FencingStateMachine::update(UDPIOHandler *subject, uint32_t eventtype) {
 
   case UI_SET_MINUTES:
     m_Timer.SetMinutes(val);
+    if ((m_Timer.GetMinutes() > 0 || m_Timer.GetSeconds() > 0) &&
+        m_Timerstate == MATCH_ENDED) {
+      m_Timerstate = FIGHTING;
+    }
     StateChanged(MakeTimerEvent());
+    RequestPeriodClockReport(this, MakeTimerEvent());
 
     break;
 
   case UI_SET_SECONDS:
     m_Timer.SetSeconds(val);
+    if ((m_Timer.GetMinutes() > 0 || m_Timer.GetSeconds() > 0) &&
+        m_Timerstate == MATCH_ENDED) {
+      m_Timerstate = FIGHTING;
+    }
 
     StateChanged(MakeTimerEvent());
+    RequestPeriodClockReport(this, MakeTimerEvent());
     break;
 
   case UI_SET_HUNDREDS:

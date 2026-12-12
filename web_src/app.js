@@ -84,6 +84,43 @@
       el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     }
 
+    let lastClockSec = 180, draftSec = 180, clockPendingUntil = 0;
+    const clockModal = document.getElementById('clockModal');
+    const clockDraft = document.getElementById('clockDraft');
+    function fmtClock(sec) {
+      return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    }
+    document.getElementById('clockText').addEventListener('click', function () {
+      feedback();
+      draftSec = lastClockSec;
+      clockDraft.textContent = fmtClock(draftSec);
+      clockModal.hidden = false;
+    });
+    clockModal.addEventListener('click', function (e) {
+      const b = e.target.closest('button');
+      if (!b) { if (e.target === clockModal) clockModal.hidden = true; return; }
+      if (b.dataset.clkD) {
+        feedback(40);
+        draftSec = Math.max(0, Math.min(599, draftSec + Number(b.dataset.clkD)));
+        clockDraft.textContent = fmtClock(draftSec);
+      } else if (b.dataset.clkP) {
+        feedback(40);
+        draftSec = Number(b.dataset.clkP);
+        clockDraft.textContent = fmtClock(draftSec);
+      }
+    });
+    document.getElementById('btnClockCancel').addEventListener('click', function () {
+      clockModal.hidden = true;
+    });
+    document.getElementById('btnClockApply').addEventListener('click', function () {
+      feedback(120);
+      clockModal.hidden = true;
+      lastClockSec = draftSec;
+      clockPendingUntil = Date.now() + 1200;
+      document.getElementById('clockText').textContent = fmtClock(draftSec);
+      fetch('/ui/set_clock?min=' + Math.floor(draftSec / 60) + '&sec=' + (draftSec % 60), { method: 'POST' });
+    });
+
     document.getElementById('btnStartStop').addEventListener('click', function () { ui('toggle_timer'); });
     // Long-press-only, same tap-just-warns pattern as btnReset below --
     // advancing the period is disruptive enough (mid-bout) to want a
@@ -357,6 +394,7 @@
       let startX = 0, startY = 0;
       let dragging = false, horizontalLock = false;
       document.addEventListener('touchstart', function (e) {
+        if (!clockModal.hidden) return;
         startX = e.touches[0].clientX;
         startY = e.touches[0].clientY;
         dragging = true;
@@ -543,7 +581,10 @@
         document.getElementById('pisteLabel').textContent = s.piste_label;
         const mins = Math.floor(s.clock.time_ms / 60000);
         const secs = Math.floor((s.clock.time_ms % 60000) / 1000);
-        document.getElementById('clockText').textContent = mins + ':' + String(secs).padStart(2, '0');
+        if (s.clock.running || Date.now() >= clockPendingUntil) {
+          lastClockSec = mins * 60 + secs;
+          document.getElementById('clockText').textContent = fmtClock(lastClockSec);
+        }
         document.getElementById('roundText').textContent = s.round;
 
         document.getElementById('matchState').textContent = APPARATUS_STATE[s.apparatus_state] || '?';
@@ -582,6 +623,8 @@
         // card, same guard as the FSM itself (UI_INPUT_YELLOW_CARD_LEFT/
         // RIGHT no-ops when m_RedCardLeft/Right != 0).
         const running = !!s.clock.running;
+        if (running) clockModal.hidden = true;
+        document.getElementById('clockText').disabled = running;
         document.getElementById('btnYellowLeft').disabled = running || s.left.red_cards > 0;
         document.getElementById('btnYellowRight').disabled = running || s.right.red_cards > 0;
         ['btnScoreLeft', 'btnScoreRight', 'btnNextPeriod', 'btnReset',

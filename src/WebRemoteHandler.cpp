@@ -279,6 +279,30 @@ void WebRemoteHandler::begin() {
   serveFlashAsset("/app.js", app_js_gz, app_js_gz_len, "application/javascript");
 
   registerUiRoute("/ui/toggle_timer", UI_INPUT_TOGGLE_TIMER);
+  NetWork::getInstance().GetServer().on(
+      "/ui/set_clock", HTTP_POST,
+      Guarded([](AsyncWebServerRequest *request) {
+        if (!AcquireRequestSlot(request))
+          return;
+        if (!request->hasParam("min") || !request->hasParam("sec")) {
+          request->send(400, "text/plain", "missing min/sec");
+          return;
+        }
+        int mins = atoi(request->getParam("min")->value().c_str());
+        int secs = atoi(request->getParam("sec")->value().c_str());
+        if (mins < 0 || mins > 9 || secs < 0 || secs > 59) {
+          request->send(400, "text/plain", "out of range");
+          return;
+        }
+        UDPIOHandler::getInstance().InputChanged(
+            EVENT_UI_INPUT | (static_cast<uint32_t>(mins) << 8) |
+            UI_SET_MINUTES);
+        UDPIOHandler::getInstance().InputChanged(
+            EVENT_UI_INPUT | (static_cast<uint32_t>(secs) << 8) |
+            UI_SET_SECONDS);
+        Serial.printf("[WEB] set_clock %d:%02d\n", mins, secs);
+        request->send(200, "text/plain", "OK");
+      }));
   registerUiRoute("/ui/incr_score_left", UI_INPUT_INCR_SCORE_LEFT);
   registerUiRoute("/ui/decr_score_left", UI_INPUT_DECR_SCORE_LEFT);
   registerUiRoute("/ui/incr_score_right", UI_INPUT_INCR_SCORE_RIGHT);
