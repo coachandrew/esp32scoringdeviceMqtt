@@ -28,6 +28,7 @@
 #include "MqttTopicConfig.h"
 #include "Opp2Handler.h"
 #include "RTOSSettings.h"
+#include <ElegantOTA.h>
 #include "RepeaterReceiver.h"
 #include "RepeaterSender.h"
 #include "ResetHandler.h"
@@ -269,6 +270,7 @@ void setup() {
 // extern HardwareSerial MySerial;
 
 void loop() {
+  ElegantOTA.loop();
   MqttCloudConfig::pollSerial();
   /*  // put your main code here, to run repeatedly:
     button->doUpdate();

@@ -279,6 +279,10 @@
       <button class="atlas-btn atlas-wide" id="btnMenuSettings">Settings</button>
       <button class="atlas-btn atlas-wide" id="btnMenuOta">OTA Update</button>
       <a class="atlas-btn atlas-wide" href="http://192.168.4.254/pool">Pool Management</a>
+      <div class="atlas-wide" style="display:flex;align-items:center;gap:8px;padding:6px 0">
+        <span style="font-size:13px;white-space:nowrap">Matrix <b id="mtxBriPct">--</b></span>
+        <input id="mtxBri" type="range" min="20" max="255" value="255" style="flex:1">
+      </div>
       <!-- Intent, not momentary state -- see app.js's Fullscreen IIFE for
            why this has to be a checkbox and not a button. Checked (the
            default) means "auto-recover into fullscreen on the next tap

@@ -676,3 +676,19 @@
       });
     }
     scheduleNextPoll();
+
+    (function () {
+      var sl = document.getElementById('mtxBri'), lb = document.getElementById('mtxBriPct');
+      if (!sl || !lb) return;
+      var base = 'http://192.168.4.254';
+      fetch(base + '/brightness').then(function (r) { return r.json(); }).then(function (d) {
+        if (d && typeof d.brightness === 'number') { sl.value = d.brightness; lb.textContent = d.percent + '%'; }
+      }).catch(function () {});
+      function send(save) {
+        var v = sl.value;
+        lb.textContent = Math.round(v * 100 / 255) + '%';
+        fetch(base + '/set_brightness?value=' + v + '&save=' + (save ? 1 : 0)).catch(function () {});
+      }
+      sl.addEventListener('input', function () { send(false); });
+      sl.addEventListener('change', function () { send(true); });
+    })();

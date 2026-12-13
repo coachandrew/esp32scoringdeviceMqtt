@@ -6,6 +6,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <esp_log.h>
+#include <esp_wifi.h>
 #include <esp_wps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -252,8 +253,24 @@ void WifiSetupMode::Run() {
     networkPrefs.begin("credentials", false);
     networkPrefs.putBool("TryGlobalWiFi", true);
     networkPrefs.end();
+
+    // Read the fully populated STA config from RAM first, then switch ESP-IDF
+    // storage back to FLASH and write it explicitly -- WiFi.persistent(true)
+    // alone never calls esp_wifi_set_storage(WIFI_STORAGE_FLASH), and
+    // WiFi.begin() early-returns without esp_wifi_set_config() when already
+    // WL_CONNECTED with matching RAM config.
+    wifi_config_t staConf;
+    memset(&staConf, 0, sizeof(staConf));
+    if (esp_wifi_get_config(WIFI_IF_STA, &staConf) != ESP_OK) {
+      strncpy(reinterpret_cast<char *>(staConf.sta.ssid), ssid.c_str(),
+              sizeof(staConf.sta.ssid) - 1);
+      strncpy(reinterpret_cast<char *>(staConf.sta.password), pass.c_str(),
+              sizeof(staConf.sta.password) - 1);
+    }
     WiFi.persistent(true);
-    WiFi.begin(ssid.c_str(), pass.c_str());
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    esp_wifi_set_mode(WIFI_MODE_APSTA);
+    esp_wifi_set_config(WIFI_IF_STA, &staConf);
     delay(100);
     ClearFlagAndRestart();
   });
@@ -268,7 +285,13 @@ void WifiSetupMode::Run() {
   });
 
   server.on("/wps", HTTP_POST, [&]() {
+    WiFi.persistent(true);
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
     WiFi.mode(WIFI_MODE_APSTA);
+    Preferences networkPrefs;
+    networkPrefs.begin("credentials", false);
+    networkPrefs.putBool("TryGlobalWiFi", true);
+    networkPrefs.end();
     esp_wps_config_t config = WPS_CONFIG_INIT_DEFAULT(WPS_TYPE_PBC);
     esp_err_t enableResult = esp_wifi_wps_enable(&config);
     esp_err_t startResult = enableResult == ESP_OK ? esp_wifi_wps_start(0) : enableResult;
