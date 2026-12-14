@@ -679,16 +679,28 @@
 
     (function () {
       var sl = document.getElementById('mtxBri'), lb = document.getElementById('mtxBriPct');
-      if (!sl || !lb) return;
+      var vs = document.getElementById('mtxVol'), vl = document.getElementById('mtxVolPct');
       var base = 'http://192.168.4.254';
-      fetch(base + '/brightness').then(function (r) { return r.json(); }).then(function (d) {
-        if (d && typeof d.brightness === 'number') { sl.value = d.brightness; lb.textContent = d.percent + '%'; }
-      }).catch(function () {});
-      function send(save) {
-        var v = sl.value;
-        lb.textContent = Math.round(v * 100 / 255) + '%';
-        fetch(base + '/set_brightness?value=' + v + '&save=' + (save ? 1 : 0)).catch(function () {});
+      if (sl && lb) {
+        fetch(base + '/brightness').then(function (r) { return r.json(); }).then(function (d) {
+          if (d && typeof d.brightness === 'number') { sl.value = d.brightness; lb.textContent = d.percent + '%'; }
+        }).catch(function () {});
+        var sendB = function (save) {
+          var v = sl.value; lb.textContent = Math.round(v * 100 / 255) + '%';
+          fetch(base + '/set_brightness?value=' + v + '&save=' + (save ? 1 : 0)).catch(function () {});
+        };
+        sl.addEventListener('input', function () { sendB(false); });
+        sl.addEventListener('change', function () { sendB(true); });
       }
-      sl.addEventListener('input', function () { send(false); });
-      sl.addEventListener('change', function () { send(true); });
+      if (vs && vl) {
+        fetch(base + '/volume').then(function (r) { return r.json(); }).then(function (d) {
+          if (d && typeof d.volume === 'number') { vs.value = d.volume; vl.textContent = d.volume + '%'; }
+        }).catch(function () {});
+        var sendV = function (save) {
+          var v = vs.value; vl.textContent = v + '%';
+          fetch(base + '/set_volume?value=' + v + '&save=' + (save ? 1 : 0)).catch(function () {});
+        };
+        vs.addEventListener('input', function () { sendV(false); });
+        vs.addEventListener('change', function () { sendV(true); });
+      }
     })();
