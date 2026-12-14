@@ -703,4 +703,17 @@
         vs.addEventListener('input', function () { sendV(false); });
         vs.addEventListener('change', function () { sendV(true); });
       }
+      var fv = document.getElementById('fwVer');
+      if (fv) {
+        var fVer = '--', mVer = '--';
+        var show = function () { fv.textContent = 'FSM ' + fVer + ' | Matrix ' + mVer; };
+        fetch('/api/version').then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.fw) fVer = 'v' + d.fw + (d.variant ? ' (' + d.variant + ')' : '');
+          show();
+        }).catch(function () {});
+        fetch(base + '/device_config').then(function (r) { return r.json(); }).then(function (d) {
+          if (d && d.fw) mVer = 'v' + d.fw;
+          show();
+        }).catch(function () {});
+      }
     })();

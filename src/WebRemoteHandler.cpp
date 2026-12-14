@@ -387,6 +387,25 @@ void WebRemoteHandler::begin() {
       "/api/state", HTTP_GET,
       Guarded([this](AsyncWebServerRequest *request) { handleState(request); }));
 
+  NetWork::getInstance().GetServer().on(
+      "/api/version", HTTP_GET, Guarded([](AsyncWebServerRequest *request) {
+        if (!AcquireRequestSlot(request))
+          return;
+        char buf[128];
+#ifdef HITLIGHT_ONLY
+        const char *variant = "hitlight";
+#else
+        const char *variant = "2plus2";
+#endif
+        snprintf(buf, sizeof(buf),
+                 "{\"fw\":\"1.3.0\",\"variant\":\"%s\",\"build\":\"%s %s\"}",
+                 variant, __DATE__, __TIME__);
+        AsyncWebServerResponse *resp =
+            request->beginResponse(200, "application/json", buf);
+        resp->addHeader("Access-Control-Allow-Origin", "*");
+        request->send(resp);
+      }));
+
   // /heap kept as permanent, cheap instrumentation (not removed like
   // /sizetest above it) -- this device's baseline free heap/largest block
   // turned out to be genuinely useful to be able to check live, given how
