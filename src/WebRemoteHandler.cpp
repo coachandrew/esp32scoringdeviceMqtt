@@ -6,6 +6,7 @@
 #include "MqttCloudConfig.h"
 #include "Opp2Handler.h"
 #include "UDPIOHandler.h"
+#include "UsageStats.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "network.h"
@@ -487,6 +488,28 @@ void WebRemoteHandler::begin() {
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         request->send(200, "text/plain", buf);
+      }));
+
+  NetWork::getInstance().GetServer().on(
+      "/api/stats", HTTP_GET, Guarded([](AsyncWebServerRequest *request) {
+        if (!AcquireRequestSlot(request))
+          return;
+        UsageStats::Snapshot s;
+        UsageStats::getSnapshot(s);
+        char buf[192];
+        snprintf(buf, sizeof(buf),
+                 "{\"boots\":%lu,\"crashes\":%lu,\"lastReset\":\"%s\","
+                 "\"sessionSec\":%lu,\"totalMin\":%lu,\"longestMin\":%lu,"
+                 "\"freeHeap\":%lu,\"minHeap\":%lu}",
+                 (unsigned long)s.boots, (unsigned long)s.crashes, s.lastReset,
+                 (unsigned long)s.sessionUptimeSec,
+                 (unsigned long)s.totalUptimeMin,
+                 (unsigned long)s.longestRunMin, (unsigned long)s.freeHeap,
+                 (unsigned long)s.minFreeHeap);
+        AsyncWebServerResponse *resp =
+            request->beginResponse(200, "application/json", buf);
+        resp->addHeader("Access-Control-Allow-Origin", "*");
+        request->send(resp);
       }));
 
   // No .begin() here -- NetWork::GetServer() is already started (and

@@ -731,4 +731,12 @@
           show();
         }).catch(function () {});
       }
+      var us = document.getElementById('usageStats');
+      if (us) {
+        fetch('/api/stats').then(function (r) { return r.json(); }).then(function (d) {
+          if (d && typeof d.totalMin === 'number') {
+            us.textContent = 'FSM: ' + (d.totalMin / 60).toFixed(1) + 'h | ' + d.boots + ' boots | ' + d.crashes + ' crashes (' + d.lastReset + ')';
+          }
+        }).catch(function () {});
+      }
     })();

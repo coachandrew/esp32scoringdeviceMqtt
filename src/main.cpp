@@ -28,6 +28,7 @@
 #include "MqttTopicConfig.h"
 #include "Opp2Handler.h"
 #include "RTOSSettings.h"
+#include "UsageStats.h"
 #include <ElegantOTA.h>
 #include "RepeaterReceiver.h"
 #include "RepeaterSender.h"
@@ -136,6 +137,7 @@ void setup() {
   FlashWriteGuard::init(DisableBrownOut); // capture brownout register, disable
                                           // detection globally
   mypreferences.end();
+  UsageStats::begin();
   MqttCloudConfig::initialize();
   MqttTopicConfig::initialize();
 
@@ -271,6 +273,7 @@ void setup() {
 
 void loop() {
   ElegantOTA.loop();
+  UsageStats::tick();
   MqttCloudConfig::pollSerial();
   /*  // put your main code here, to run repeatedly:
     button->doUpdate();
