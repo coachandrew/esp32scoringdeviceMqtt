@@ -703,6 +703,21 @@
         vs.addEventListener('input', function () { sendV(false); });
         vs.addEventListener('change', function () { sendV(true); });
       }
+      var cm = document.getElementById('chkMqttOn'), cr = document.getElementById('chkRouterOn'), sm = document.getElementById('statusLineMenu');
+      if (cm && cr) {
+        fetch('/api/net').then(function (r) { return r.json(); }).then(function (d) {
+          cm.checked = !!d.mqtt; cr.checked = !!d.router;
+        }).catch(function () {});
+        cm.addEventListener('change', function () {
+          fetch('/api/net?mqtt=' + (cm.checked ? 1 : 0), { method: 'POST' }).then(function () {
+            if (sm) sm.textContent = cm.checked ? 'MQTT enabled' : 'MQTT disabled';
+          }).catch(function () {});
+        });
+        cr.addEventListener('change', function () {
+          if (sm) sm.textContent = 'Saving Router WiFi, restarting...';
+          fetch('/api/net?router=' + (cr.checked ? 1 : 0), { method: 'POST' }).catch(function () {});
+        });
+      }
       var fv = document.getElementById('fwVer');
       if (fv) {
         var fVer = '--', mVer = '--';

@@ -288,6 +288,7 @@ void AtlasAsyncMqttClient::disconnect() {
     esp_mqtt_client_destroy(client);
     client = nullptr;
     m_HasBegun = false;
+    m_connected = false;
     ESP_LOGI(TAG, "MQTT client disconnected and destroyed");
   }
 }

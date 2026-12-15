@@ -2041,6 +2041,16 @@ void Opp2Handler::CheckConnection() {
     m_bWifiConnected = true;
   }
 
+  if (!MqttCloudConfig::isEnabled()) {
+    if (m_bConnectionAttempted || mqttClient.isConnected()) {
+      ESP_LOGI(OPP2_TAG, "[OPP2] MQTT disabled — disconnecting");
+      mqttClient.disconnect();
+      m_bConnected = false;
+      m_bConnectionAttempted = false;
+    }
+    return;
+  }
+
   // Tier A (docs/level2.md §30.5): if a certificate was granted since the last
   // tick, this is the safe place (main loop task, not the MQTT client's own
   // task) to actually stop/reconnect the client onto mTLS. No-op most ticks.

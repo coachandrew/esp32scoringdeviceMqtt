@@ -16,6 +16,8 @@ struct Settings {
 void initialize();
 bool isActive();
 bool isUsable();
+bool isEnabled();
+bool setEnabled(bool enabled);
 const Settings &settings();
 void pollSerial();
 

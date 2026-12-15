@@ -2,12 +2,15 @@
 #include "WebRemoteHandler.h"
 #include "EventDefinitions.h"
 #include "FencingStateMachine.h"
+#include "FlashWriteGuard.h"
+#include "MqttCloudConfig.h"
 #include "Opp2Handler.h"
 #include "UDPIOHandler.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "network.h"
 #include "web_assets_generated.h"
+#include <Preferences.h>
 #include <WiFi.h>
 #include <cstdio>
 #include <cstdlib>
@@ -398,12 +401,76 @@ void WebRemoteHandler::begin() {
         const char *variant = "2plus2";
 #endif
         snprintf(buf, sizeof(buf),
-                 "{\"fw\":\"1.3.0\",\"variant\":\"%s\",\"build\":\"%s %s\"}",
+                 "{\"fw\":\"1.4.0\",\"variant\":\"%s\",\"build\":\"%s %s\"}",
                  variant, __DATE__, __TIME__);
         AsyncWebServerResponse *resp =
             request->beginResponse(200, "application/json", buf);
         resp->addHeader("Access-Control-Allow-Origin", "*");
         request->send(resp);
+      }));
+
+  NetWork::getInstance().GetServer().on(
+      "/api/net", HTTP_GET, Guarded([](AsyncWebServerRequest *request) {
+        if (!AcquireRequestSlot(request))
+          return;
+        Preferences prefs;
+        bool routerOn = false;
+        if (prefs.begin("credentials", true)) {
+          routerOn = prefs.getBool("TryGlobalWiFi", false);
+          prefs.end();
+        }
+        char buf[128];
+        snprintf(buf, sizeof(buf),
+                 "{\"router\":%s,\"routerConnected\":%s,\"mqtt\":%s,\"mqttConnected\":%s}",
+                 routerOn ? "true" : "false",
+                 WiFi.status() == WL_CONNECTED ? "true" : "false",
+                 MqttCloudConfig::isEnabled() ? "true" : "false",
+                 mqttClient.isConnected() ? "true" : "false");
+        request->send(200, "application/json", buf);
+      }));
+
+  NetWork::getInstance().GetServer().on(
+      "/api/net", HTTP_POST, Guarded([](AsyncWebServerRequest *request) {
+        if (!AcquireRequestSlot(request))
+          return;
+        bool restarting = false;
+        if (request->hasParam("mqtt")) {
+          bool en = request->getParam("mqtt")->value() == "1";
+          MqttCloudConfig::setEnabled(en);
+        }
+        if (request->hasParam("router")) {
+          bool en = request->getParam("router")->value() == "1";
+          FlashWriteGuard guard;
+          Preferences prefs;
+          if (prefs.begin("credentials", false)) {
+            prefs.putBool("TryGlobalWiFi", en);
+            prefs.end();
+          }
+          restarting = true;
+        }
+        Preferences prefs;
+        bool routerOn = false;
+        if (prefs.begin("credentials", true)) {
+          routerOn = prefs.getBool("TryGlobalWiFi", false);
+          prefs.end();
+        }
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "{\"router\":%s,\"routerConnected\":%s,\"mqtt\":%s,\"mqttConnected\":%s,\"restarting\":%s}",
+                 routerOn ? "true" : "false",
+                 WiFi.status() == WL_CONNECTED ? "true" : "false",
+                 MqttCloudConfig::isEnabled() ? "true" : "false",
+                 mqttClient.isConnected() ? "true" : "false",
+                 restarting ? "true" : "false");
+        request->send(200, "application/json", buf);
+        if (restarting) {
+          xTaskCreatePinnedToCore(
+              [](void *) {
+                vTaskDelay(350 / portTICK_PERIOD_MS);
+                ESP.restart();
+              },
+              "NetRestart", 2048, nullptr, 1, nullptr, 0);
+        }
       }));
 
   // /heap kept as permanent, cheap instrumentation (not removed like

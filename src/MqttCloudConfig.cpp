@@ -20,6 +20,7 @@ Settings activeSettings = {};
 Settings draftSettings = {};
 bool cloudActive = false;
 bool cloudUsable = false;
+volatile bool mqttEnabled = true;
 uint8_t currentProfile = 0;
 Step step = Step::COMMAND;
 char input[254] = {};
@@ -219,6 +220,7 @@ void initialize() {
   Preferences preferences;
   if (preferences.begin("mqttprofile", true)) {
     currentProfile = preferences.getUChar("profile", 0);
+    mqttEnabled = preferences.getBool("enabled", true);
     preferences.end();
   }
   if (currentProfile > 3) currentProfile = 0;
@@ -229,6 +231,18 @@ void initialize() {
 
 bool isActive() { return cloudActive; }
 bool isUsable() { return cloudUsable; }
+bool isEnabled() { return __atomic_load_n(&mqttEnabled, __ATOMIC_SEQ_CST); }
+
+bool setEnabled(bool enabled) {
+  __atomic_store_n(&mqttEnabled, enabled, __ATOMIC_SEQ_CST);
+  FlashWriteGuard guard;
+  Preferences preferences;
+  if (!preferences.begin("mqttprofile", false)) return false;
+  preferences.putBool("enabled", enabled);
+  preferences.end();
+  return true;
+}
+
 const Settings &settings() { return activeSettings; }
 
 void pollSerial() {
